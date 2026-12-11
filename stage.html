@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FUN LINGO · Teach with me · Stage</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="lib/peer/peerjs.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three/three.module.min.js",
+  "three/addons/": "./lib/three/addons/",
+  "@pixiv/three-vrm": "./lib/vrm/three-vrm.module.min.js"
+} }
+</script>
+</head>
+<body class="stage">
+  <div class="sky"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i></div>
+  <canvas id="view"></canvas>
+
+  <div id="loading" class="loading">Loading character…</div>
+
+  <div id="join" class="join hide">
+    <div class="join-title">Join on your phone</div>
+    <div class="join-code" id="code">····</div>
+    <div class="join-url">Open <b id="join-url"></b> and type this code</div>
+    <div id="status" class="status">Waiting for controller</div>
+  </div>
+
+  <div id="card" class="card hide"></div>
+
+  <button id="full" class="full" title="Full screen">⛶</button>
+  <div class="keys">Test keys: A I U E O mouth · 1–5 moods · B blink · W wave · arrows eyes · F face/body</div>
+
+  <script type="module" src="js/stage.js"></script>
+</body>
+</html>
