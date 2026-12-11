@@ -22,3 +22,4 @@ html, body.ctrl { overflow-y: auto; height: auto; min-height: 100%; }
 .start { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 22px; padding: 16px 28px; }
 .loadmsg { position: absolute; left: 0; right: 0; bottom: 46px; text-align: center; color: #fff; font-weight: 700; }
 .track { text-align: center; font-weight: 800; margin-top: 8px; color: #6b5a8a; min-height: 22px; }
+.calib { display: block; width: 100%; margin: 4px 0 10px; font-size: 16px; padding: 10px; }

@@ -8,9 +8,14 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ---------- FACE MODE ----------
 // blendshapes: array of {categoryName, score}; matrix: 16 numbers (column-major)
-export function solveFace(blendshapes, matrix, mirror) {
+// baseline: the parent's own relaxed face (from "Calibrate my face"), so glasses or
+// face shape don't look like a half-blink or raised brows. Values are measured from it.
+export function solveFace(blendshapes, matrix, mirror, baseline) {
   const s = {};
-  for (const c of blendshapes) s[c.categoryName] = c.score;
+  for (const c of blendshapes) {
+    const b = baseline && baseline[c.categoryName] ? Math.min(baseline[c.categoryName], 0.8) : 0;
+    s[c.categoryName] = clamp((c.score - b) / (1 - b), 0, 1);
+  }
   const g = (n) => s[n] || 0;
   // left/right as the PARENT's own left/right
   const pL = (base) => g(base + 'Left'), pR = (base) => g(base + 'Right');
@@ -27,8 +32,10 @@ export function solveFace(blendshapes, matrix, mirror) {
   const pucker = g('mouthPucker'), funnel = g('mouthFunnel');
   const stretch = (g('mouthStretchLeft') + g('mouthStretchRight')) / 2;
   const smile = (g('mouthSmileLeft') + g('mouthSmileRight')) / 2;
-  e.aa = boost(jaw * (1 - funnel) * (1 - pucker * 0.7), 1.6);
-  e.oh = boost(funnel * Math.max(jaw, 0.3), 1.6);
+  // talking only opens the jaw a little: small real movement -> clear open mouth
+  const jawN = clamp((jaw - 0.03) / 0.3, 0, 1);
+  e.aa = clamp(jawN * (1 - funnel * 0.8) * (1 - pucker * 0.7), 0, 1);
+  e.oh = boost(funnel * Math.max(jawN, 0.3), 2);
   e.ou = boost(pucker * (1 - jaw), 1.3);
   e.ee = boost(stretch, 2.2);
   e.ih = boost(stretch * jaw, 2);
@@ -174,13 +181,17 @@ export class VoiceMouth {
     src.connect(this.an);
     this.t = new Float32Array(this.an.fftSize);
     this.f = new Uint8Array(this.an.frequencyBinCount);
-    this.level = 0; this.cent = 0.5;
+    this.level = 0; this.cent = 0.5; this.floor = 0.01; this.peak = 0.05;
   }
   resume() { if (this.ctx.state !== 'running') this.ctx.resume(); }
   read() {
     this.an.getFloatTimeDomainData(this.t);
     let rms = 0; for (const v of this.t) rms += v * v; rms = Math.sqrt(rms / this.t.length);
-    const lvl = clamp((rms - 0.012) * 14, 0, 1);
+    // adapt to the room and the device's microphone: follow the background noise and
+    // the loudness of the voice, so quiet phones and loud laptops both work
+    this.floor = rms < this.floor ? this.floor * 0.9 + rms * 0.1 : this.floor * 0.999 + rms * 0.001;
+    this.peak = Math.max(rms, this.peak * 0.998, this.floor * 4, 0.02);
+    const lvl = clamp((rms - this.floor * 1.8) / ((this.peak - this.floor * 1.8) * 0.7), 0, 1);
     this.an.getByteFrequencyData(this.f);
     const hz = this.ctx.sampleRate / this.an.fftSize;
     let num = 0, den = 0;
