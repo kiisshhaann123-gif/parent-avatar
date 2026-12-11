@@ -149,7 +149,7 @@ function hingeLimb(key, a0, bend0, upperDir, lowerDir, maxBend) {
   return { Uw, Lw, Ll: Hl };
 }
 
-const this_lastTwist = {};
+const this_lastTwist = {}, legMax = {};
 // keep only the sideways lean / forward nod of a rotation: no turning away from the camera
 function noYaw(q, maxLean = 0.35, maxNod = 0.35) {
   const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
@@ -266,27 +266,66 @@ export function solveBody(pose, hands, mirror, hold = null) {
     gestures[S] = g;
   }
 
-  // legs (3D), only when hip, knee and ankle are all in view
+  // legs, read from the FRONT (the camera's depth guess for legs is too noisy and made knees lift):
+  // sideways swing from the picture, and knees bend forward only when the leg looks shorter than when
+  // standing (crouching). Leg length is measured against the torso so walking nearer doesn't count.
   let legs = 0;
+  const aspect = pose.aspect || 4 / 3;
+  const P2 = (i) => V((mirror ? 1 - I[i].x : I[i].x) * aspect, -I[i].y, 0);
+  const id2 = (charLeft, l, r) => side(charLeft, l, r);
+  const torso2 = hipsSeen ? P2(id2(true, P.lSh, P.rSh)).add(P2(id2(false, P.lSh, P.rSh))).multiplyScalar(0.5)
+    .distanceTo(P2(id2(true, P.lHip, P.rHip)).add(P2(id2(false, P.lHip, P.rHip))).multiplyScalar(0.5)) : 0;
+  const legInfo = {};
   for (const charLeft of [true, false]) {
     const S = charLeft ? 'left' : 'right';
-    if (!(hipsSeen && seen(charLeft, P.lKn, P.rKn, 0.5) && seen(charLeft, P.lAn, P.rAn, 0.5))) continue;
-    legs++;
-    const hp = pt(charLeft, P.lHip, P.rHip), kn = pt(charLeft, P.lKn, P.rKn), an = pt(charLeft, P.lAn, P.rAn);
-    const Lg = hingeLimb(S + 'Leg', V(0, -1, 0), V(0, 0, -1), kn.clone().sub(hp), an.clone().sub(kn), 2.4);
-    b[S + 'UpperLeg'] = arr(limit(Hp.clone().invert().multiply(Lg.Uw), 1.6));
-    b[S + 'LowerLeg'] = arr(Lg.Ll);
-    if (seen(charLeft, P.lToe, P.rToe, 0.5) && seen(charLeft, P.lHeel, P.rHeel, 0.5)) {
-      const heel = pt(charLeft, P.lHeel, P.rHeel), toe = pt(charLeft, P.lToe, P.rToe);
-      const Fw = Q().setFromUnitVectors(V(0, -0.25, 1).normalize(), toe.clone().sub(heel).normalize());
-      b[S + 'Foot'] = arr(limit(Lg.Lw.clone().invert().multiply(Fw), 0.6));
-    }
+    if (!(hipsSeen && torso2 > 0 && seen(charLeft, P.lKn, P.rKn, 0.5) && seen(charLeft, P.lAn, P.rAn, 0.5))) continue;
+    const hp = P2(id2(charLeft, P.lHip, P.rHip)), an = P2(id2(charLeft, P.lAn, P.rAn));
+    const leg = an.clone().sub(hp);
+    const ratio = leg.length() / torso2;
+    // the standing length is remembered but slowly forgotten (a low camera makes legs look longer when you come closer)
+    legMax[S] = Math.max((legMax[S] || ratio) * 0.998, ratio);
+    const c = ratio / legMax[S];
+    legInfo[S] = { alpha: c > 0.85 ? 0 : Math.acos(clamp(c / 0.85, 0, 1)), spread: clamp(Math.atan2(leg.x, -leg.y), -0.5, 0.5) };
   }
+  // a crouch bends both knees: use the smaller bend of the two (one leg hidden or turned can't fake a bend)
+  const both = legInfo.left && legInfo.right;
+  const crouch = both ? Math.min(legInfo.left.alpha, legInfo.right.alpha) : 0;
+  for (const S of ['left', 'right']) {
+    if (!legInfo[S]) continue;
+    legs++;
+    const alpha = crouch, spread = legInfo[S].spread;
+    const ULw = Q().setFromAxisAngle(V(0, 0, 1), spread).multiply(Q().setFromAxisAngle(V(1, 0, 0), -alpha));
+    b[S + 'UpperLeg'] = arr(Hp.clone().invert().multiply(ULw));
+    b[S + 'LowerLeg'] = arr(Q().setFromAxisAngle(V(1, 0, 0), Math.min(2 * alpha, 2.3)));
+    b[S + 'Foot'] = arr(Q().setFromAxisAngle(V(1, 0, 0), -alpha).multiply(Q().setFromAxisAngle(V(0, 0, 1), -spread)));
+  }
+
+  // arm positions relative to the shoulders, measured in shoulder widths. The stage uses these to put
+  // Dai's hands in the same place relative to HIS body and face (his arms are short and his head big,
+  // so copying only the angles left his hands too low).
+  // up/down and sideways come from the PICTURE (what the parent sees, even with a low or tilted camera);
+  // forward/back comes from the 3D estimate. Both measured in shoulder widths.
+  const sw = shL.distanceTo(shR) || 0.35;
+  let sw2 = P2(id2(true, P.lSh, P.rSh)).distanceTo(P2(id2(false, P.lSh, P.rSh))) || 0.1;
+  if (torso2 > 0) sw2 = Math.max(sw2, torso2 * 0.6); // turned sideways the shoulders look narrow: don't let that stretch the arms
+  const armPos = {};
+  for (const charLeft of [true, false]) {
+    const S = charLeft ? 'left' : 'right';
+    if (!(S + 'UpperArm' in b)) continue;
+    const sh3 = pt(charLeft, P.lSh, P.rSh), sh2 = P2(id2(charLeft, P.lSh, P.rSh));
+    const rel = (l, r) => {
+      const v2 = P2(id2(charLeft, l, r)).sub(sh2).divideScalar(sw2), v3 = pt(charLeft, l, r).sub(sh3).divideScalar(sw);
+      return [v2.x, v2.y, v3.z].map((n) => Math.round(n * 1000) / 1000);
+    };
+    armPos[S] = { w: rel(P.lWr, P.rWr), e: rel(P.lEl, P.rEl) };
+  }
+  // the parent's torso length in shoulder widths (Dai's torso is much shorter than a grown-up's)
+  if (hipsSeen && torso2 > 0) armPos.torso = Math.round((torso2 / sw2) * 1000) / 1000;
 
   // sideways stepping
   const hx = hipsSeen ? (I[P.lHip].x + I[P.rHip].x) / 2 : (I[P.lSh].x + I[P.rSh].x) / 2;
   const off = clamp((mirror ? 0.5 - hx : hx - 0.5) * 1.2, -0.45, 0.45);
-  return { b, h: [Math.round(off * 1000) / 1000, 0, 0], legs, gestures, body: true };
+  return { b, h: [Math.round(off * 1000) / 1000, 0, 0], legs, gestures, body: true, armPos };
 }
 
 // ---------- VOICE -> MOUTH (full-body mode) ----------
@@ -468,3 +507,59 @@ export class FrontSolver {
     return { b, h: [Math.round(off * 1000) / 1000, 0, 0], legs, gestures };
   }
 }
+
+// ---------- head nod/tilt from the face tracker (shared by controller and replay) ----------
+export function headFromFace(matrix, mirror, filter, ts) {
+  const eu = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().fromArray(matrix), 'YXZ');
+  const [hp] = filter.run([{ x: eu.x, y: mirror ? -eu.z : eu.z, z: 0 }], ts);
+  const pitch = clamp(hp.x, -0.25, 0.25) * 0.5, roll = clamp(hp.y, -0.2, 0.2) * 0.5; // gentle: whole head at most ~14° nod, ~11° tilt
+  return Q().setFromEuler(new THREE.Euler(pitch, 0, roll)).toArray().map((n) => Math.round(n * 1000) / 1000);
+}
+
+// ---------- touching the face: which part is the index fingertip on? ----------
+// Measured in the camera picture against the parent's own nose, mouth, eyes and ears.
+export function findTouch(I, hands, aspect, mirror, st) {
+  const P = (i) => ({ x: I[i].x * aspect, y: I[i].y });
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const unit = dist(P(11), P(12)) / 5 || 1e-3; // shoulder width / 5 ≈ the distance between the eyes
+  const mid = (i, j) => ({ x: (P(i).x + P(j).x) / 2, y: (P(i).y + P(j).y) / 2 });
+  const flip = (l, r) => (mirror ? r : l); // parent's left part -> character side
+  const parts = { nose: P(0), mouth: mid(9, 10), [flip('leftEye', 'rightEye')]: P(2), [flip('rightEye', 'leftEye')]: P(5),
+    [flip('leftEar', 'rightEar')]: P(7), [flip('rightEar', 'leftEar')]: P(8) };
+  let best = null;
+  for (const parentLeft of [true, false]) {
+    const hand = parentLeft !== mirror ? 'left' : 'right';
+    const wr = P(parentLeft ? 15 : 16);
+    let tip = null, extended = true;
+    for (const h of hands) {
+      const w0 = { x: h.image[0].x * aspect, y: h.image[0].y };
+      if (dist(w0, wr) < unit * 1.5) {
+        tip = { x: h.image[8].x * aspect, y: h.image[8].y };
+        // the index finger must be out (a touch, not a fist or a wave)
+        const W = h.world, seg = (i, j) => ({ x: W[j].x - W[i].x, y: W[j].y - W[i].y, z: W[j].z - W[i].z });
+        const angle = (u, v) => Math.acos(Math.max(-1, Math.min(1, (u.x * v.x + u.y * v.y + u.z * v.z) / (Math.hypot(u.x, u.y, u.z) * Math.hypot(v.x, v.y, v.z) || 1))));
+        extended = angle(seg(5, 6), seg(6, 7)) + angle(seg(6, 7), seg(7, 8)) < 1.0;
+      }
+    }
+    if (!tip) { const k = P(parentLeft ? 19 : 20); tip = { x: wr.x + (k.x - wr.x) * 1.6, y: wr.y + (k.y - wr.y) * 1.6 }; }
+    if (!extended) continue;
+    for (const [part, q] of Object.entries(parts)) {
+      let d = dist(tip, q) / unit;
+      if (part.endsWith('Ear')) {
+        // an ear touch must be at ear height: a waving hand up beside the head is not a touch
+        const eyeY = (P(2).y + P(5).y) / 2, mouthY = mid(9, 10).y;
+        if (tip.y < eyeY - unit * 0.6 || tip.y > mouthY + unit * 0.4) continue;
+        d *= 1.4; // and closer than for the nose or mouth
+      }
+      if (st.cand && st.cand.part === part && st.cand.hand === hand) d *= 0.75; // stay on the same part
+      if (d < 1.0 && (!best || d < best.d)) best = { part, hand, d };
+    }
+  }
+  // must stay on the same part for ~0.15 s before Dai reacts (no flicker when a hand passes the face)
+  if (!best) { st.cand = null; st.frames = 0; return null; }
+  if (st.cand && st.cand.part === best.part && st.cand.hand === best.hand) st.frames++; else { st.cand = best; st.frames = 0; }
+  if (st.frames < 5) return null;
+  const w = Math.round(Math.min(1, Math.max(0, (1.0 - best.d) / 0.45)) * 100) / 100;
+  return { part: best.part, hand: best.hand, w };
+}
+

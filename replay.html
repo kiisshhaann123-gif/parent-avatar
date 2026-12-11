@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Teach with me · Replay</title>
+<link rel="stylesheet" href="css/style.css?v=15">
+<link rel="stylesheet" href="css/solo.css?v=15">
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three/three.module.min.js",
+  "three/addons/": "./lib/three/addons/",
+  "@pixiv/three-vrm": "./lib/vrm/three-vrm.module.min.js"
+} }
+</script>
+</head>
+<body class="stage solo" data-solo="1">
+  <div class="sky"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i></div>
+  <canvas id="view"></canvas>
+  <div id="loading" class="loading">Loading character…</div>
+  <div id="card" class="card hide"></div>
+  <div id="sound" class="hide"></div>
+
+  <canvas id="skel" width="320" height="240" style="position:fixed;right:12px;bottom:12px;width:320px;height:240px;background:#2a2140;border-radius:14px;z-index:10"></canvas>
+  <div id="rinfo" style="position:fixed;left:12px;top:12px;z-index:10;background:#fffd;padding:6px 12px;border-radius:12px;font:700 14px system-ui"></div>
+  <!-- not used on this page, kept so the shared controller code finds them -->
+  <div class="hide"><div id="joinbox"></div><input id="code"><button id="connect"></button><div id="status"></div><div id="join"></div><button id="full"></button></div>
+
+  <script type="module" src="js/stage.js?v=16"></script>
+  <script type="module" src="js/replay.js?v=16"></script>
+</body>
+</html>

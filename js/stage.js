@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { openStage } from './link.js?v=15';
-import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=15';
-import { ART, sticker } from './art.js?v=15';
+import { openStage } from './link.js?v=16';
+import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=16';
+import { ART, sticker } from './art.js?v=16';
 loadWords();
 
 const $ = (id) => document.getElementById(id);
@@ -189,6 +189,7 @@ function sampleBuffer() {
   target.look = B.l ? (A.l ? lerp3(A.l, B.l) : B.l) : null;
   target.hips = B.h ? (A.h ? lerp3(A.h, B.h) : B.h) : [0, 0, 0];
   target.touch = B.touch || null;
+  target.armPos = B.armPos || null;
 }
 
 // ---------- feet on the floor ----------
@@ -345,6 +346,61 @@ function applyTouch(dt) {
   for (const [nd, q0] of saved) if (fingerQ.some(([n2]) => n2 === nd)) nd.quaternion.copy(q0).slerp(fingerQ.find(([n2]) => n2 === nd)[1], w);
   return saved;
 }
+// ---------- place Dai's hands where the parent's hands are, relative to the body ----------
+// The controller sends wrist/elbow positions measured in the parent's shoulder widths. Using Dai's
+// own shoulder width puts a hand that is beside the parent's face beside HIS face, even though his
+// arms are much shorter. Elbows bend the same way the parent's do.
+const RETARGET = 1.0;   // 1 = full position-based arms, 0 = angle copy only
+function solveTwoBone(S, wristTarget, elbowHint) {
+  const h = vrm.humanoid, sgn = S === 'left' ? 1 : -1;
+  const up = h.getNormalizedBoneNode(S + 'UpperArm'), lo = h.getNormalizedBoneNode(S + 'LowerArm');
+  const Sp = up.getWorldPosition(new THREE.Vector3());
+  const { a, b } = guardRig.arm[S];
+  const d = wristTarget.clone().sub(Sp); const dist = Math.min(Math.max(d.length(), 0.02), (a + b) * 0.999); const dn = d.normalize();
+  let pp = elbowHint.clone(); pp.sub(dn.clone().multiplyScalar(pp.dot(dn)));
+  if (pp.lengthSq() < 1e-6) pp.set(sgn * 0.5, -0.8, 0.2); pp.normalize();
+  const cosA = Math.min(1, Math.max(-1, (a * a + dist * dist - b * b) / (2 * a * dist))), sinA = Math.sqrt(1 - cosA * cosA);
+  const En = Sp.clone().add(dn.clone().multiplyScalar(a * cosA)).add(pp.multiplyScalar(a * sinA));
+  const aU = En.clone().sub(Sp).normalize(), aL = Sp.clone().add(dn.clone().multiplyScalar(dist)).sub(En).normalize();
+  const a0 = new THREE.Vector3(sgn, 0, 0), n0 = new THREE.Vector3().crossVectors(a0, new THREE.Vector3(0, 0, 1)).normalize();
+  let n = new THREE.Vector3().crossVectors(aU, aL); if (n.lengthSq() < 1e-8) n = n0.clone().applyQuaternion(new THREE.Quaternion().setFromUnitVectors(a0, aU)); n.normalize();
+  const M = new THREE.Matrix4().makeBasis(aU, n, new THREE.Vector3().crossVectors(aU, n));
+  const R0 = new THREE.Matrix4().makeBasis(a0, n0, new THREE.Vector3().crossVectors(a0, n0)).transpose();
+  const Uw = new THREE.Quaternion().setFromRotationMatrix(M.multiply(R0));
+  const bend = Math.acos(Math.min(1, Math.max(-1, aU.dot(aL))));
+  let Ll = new THREE.Quaternion().setFromAxisAngle(n0, bend);
+  if (a0.clone().applyQuaternion(Ll).z < 0) Ll = new THREE.Quaternion().setFromAxisAngle(n0, -bend);
+  const Ul = up.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(Uw);
+  return { up, lo, Ul, Ll };
+}
+let daiShoulderW = 0, daiTorso = 0;
+function retargetArms() {
+  const P = target.armPos; if (!P || RETARGET <= 0) return [];
+  if (!guardRig) initGuard();
+  const h = vrm.humanoid, saved = [];
+  vrm.scene.updateMatrixWorld(true);
+  if (!daiShoulderW) {
+    const wp = (n) => h.getNormalizedBoneNode(n).getWorldPosition(new THREE.Vector3());
+    daiShoulderW = wp('leftUpperArm').distanceTo(wp('rightUpperArm'));
+    daiTorso = (wp('leftUpperArm').y - wp('leftUpperLeg').y) / daiShoulderW; // in shoulder widths
+  }
+  // below the shoulders, heights follow the torso: a hand at a grown-up's chest goes to Dai's chest
+  const ky = P.torso ? Math.min(1, daiTorso / P.torso) : 1;
+  for (const S of ['left', 'right']) {
+    if (!P[S] || !P[S].w) continue;
+    const up = h.getNormalizedBoneNode(S + 'UpperArm');
+    const Sp = up.getWorldPosition(new THREE.Vector3());
+    // the parent's numbers are in camera-facing space; turn them with Dai's chest so leaning works
+    const chestQ = up.parent.getWorldQuaternion(new THREE.Quaternion());
+    const fix = (v) => { const r = new THREE.Vector3(...v); if (r.y < 0) r.y *= ky; return r.multiplyScalar(daiShoulderW); };
+    const wRel = fix(P[S].w), eRel = fix(P[S].e);
+    const r = solveTwoBone(S, Sp.clone().add(wRel), eRel);
+    saved.push([r.up, r.up.quaternion.clone()], [r.lo, r.lo.quaternion.clone()]);
+    r.up.quaternion.slerp(r.Ul, RETARGET); r.lo.quaternion.slerp(r.Ll, RETARGET);
+  }
+  return saved;
+}
+
 // ---------- keep hands and elbows out of the head and body ----------
 // Dai is shaped differently from a person (big head, round body), so copied arm angles can push a
 // hand into him. Simple egg shapes around his head and chest push the elbow and wrist back out.
@@ -464,7 +520,8 @@ function tick() {
       node.quaternion.slerp(q, live ? s : 1 - Math.exp(-dt * 8));
     }
     let touchSaved = [];
-    if (live) touchSaved = applyTouch(dt); else touchW = 0;
+    if (live) touchSaved = touchSaved.concat(retargetArms());
+    if (live) touchSaved = touchSaved.concat(applyTouch(dt)); else touchW = 0;
     // order matters: saved values are restored in reverse so the original tracked pose comes back
     touchSaved = touchSaved.concat(guardArms(touchW > 0.3 ? touchHand : null));
     const hips = h.getNormalizedBoneNode('hips');

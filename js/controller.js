@@ -1,10 +1,10 @@
 // Controller (phone / iPad / laptop): camera tracking -> motion data -> Stage.
 import { FilesetResolver, FaceLandmarker, PoseLandmarker, HandLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
 import * as THREE from 'three';
-import { joinStage } from './link.js?v=15';
-import { solveFace, solveBody, VoiceMouth, PointFilter } from './solver.js?v=15';
-import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=15';
-import { ART } from './art.js?v=15';
+import { joinStage } from './link.js?v=16';
+import { solveFace, solveBody, VoiceMouth, PointFilter, findTouch, headFromFace } from './solver.js?v=16';
+import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=16';
+import { ART } from './art.js?v=16';
 
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d');
@@ -178,18 +178,12 @@ function loop() {
     if (voice) { const v = voice.read(); for (const k of ['aa', 'ih', 'ou', 'ee', 'oh']) e[k] = Math.max(e[k] || 0, v[k] || 0); }
     if (r.landmarks && r.landmarks.length) {
       const img = fImg.run(r.landmarks[0], ts), world = fWorld.run(r.worldLandmarks[0], ts);
-      const s = solveBody({ image: img, world }, lastHands, mirror, hold);
+      const s = solveBody({ image: img, world, aspect: video.videoWidth / video.videoHeight }, lastHands, mirror, hold);
       lastGestures = s.gestures;
       // head: nod and tilt from the face tracker, filtered; no face -> head stays at rest
-      if (lastFace && lastFace.matrix) {
-        const eu = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().fromArray(lastFace.matrix), 'YXZ');
-        const [hp] = fHead.run([{ x: eu.x, y: mirror ? -eu.z : eu.z, z: 0 }], ts);
-        const pitch = Math.max(-0.25, Math.min(0.25, hp.x)) * 0.5, roll = Math.max(-0.2, Math.min(0.2, hp.y)) * 0.5; // gentle: whole head at most ~14° nod, ~11° tilt
-        const hq = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, roll)).toArray().map((n) => Math.round(n * 1000) / 1000);
-        s.b.neck = hq; s.b.head = hq;
-      }
-      const touch = findTouch(img, lastHands, video.videoWidth / video.videoHeight);
-      msg = { t: 'm', b: s.b, h: s.h, e, l, touch };
+      if (lastFace && lastFace.matrix) { const hq = headFromFace(lastFace.matrix, mirror, fHead, ts); s.b.neck = hq; s.b.head = hq; }
+      const touch = findTouch(img, lastHands, video.videoWidth / video.videoHeight, mirror, touchState);
+      msg = { t: 'm', b: s.b, h: s.h, e, l, touch, armPos: s.armPos };
       dots(r.landmarks[0], '#4aa8ff', 5);
       lastHands.forEach((h) => dots(h.image, '#2bb673', 3));
       const gs = touch ? ` · touching ${touch.part} 👉` : Object.values(s.gestures).includes('point') ? ' · pointing 👉' : '';
@@ -219,7 +213,7 @@ function recordFrame(now, pr, hr, faceData) {
 }
 function stopRecording() {
   if (!rec) return;
-  const data = { app: 'teach-with-me', version: 15, mode, mirror, w: video.videoWidth, h: video.videoHeight, ua: navigator.userAgent, frames: rec.frames };
+  const data = { app: 'teach-with-me', version: 16, mode, mirror, w: video.videoWidth, h: video.videoHeight, ua: navigator.userAgent, frames: rec.frames };
   rec = null;
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const name = 'tracking-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json';
@@ -237,51 +231,7 @@ $('recBtn').onclick = () => {
 // Measured in the camera picture against the parent's own nose, mouth, eyes and ears.
 // The stage then guides Dai's finger onto HIS nose/mouth/eye/ear (his arms and head are a
 // different shape, so copying the arm angles alone would miss).
-let touchCand = null, touchFrames = 0;
-function findTouch(I, hands, aspect) {
-  const P = (i) => ({ x: I[i].x * aspect, y: I[i].y });
-  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const unit = dist(P(11), P(12)) / 5 || 1e-3; // shoulder width / 5 ≈ the distance between the eyes
-  const mid = (i, j) => ({ x: (P(i).x + P(j).x) / 2, y: (P(i).y + P(j).y) / 2 });
-  const flip = (l, r) => (mirror ? r : l); // parent's left part -> character side
-  const parts = { nose: P(0), mouth: mid(9, 10), [flip('leftEye', 'rightEye')]: P(2), [flip('rightEye', 'leftEye')]: P(5),
-    [flip('leftEar', 'rightEar')]: P(7), [flip('rightEar', 'leftEar')]: P(8) };
-  let best = null;
-  for (const parentLeft of [true, false]) {
-    const hand = parentLeft !== mirror ? 'left' : 'right';
-    const wr = P(parentLeft ? 15 : 16);
-    let tip = null, extended = true;
-    for (const h of hands) {
-      const w0 = { x: h.image[0].x * aspect, y: h.image[0].y };
-      if (dist(w0, wr) < unit * 1.5) {
-        tip = { x: h.image[8].x * aspect, y: h.image[8].y };
-        // the index finger must be out (a touch, not a fist or a wave)
-        const W = h.world, seg = (i, j) => ({ x: W[j].x - W[i].x, y: W[j].y - W[i].y, z: W[j].z - W[i].z });
-        const angle = (u, v) => Math.acos(Math.max(-1, Math.min(1, (u.x * v.x + u.y * v.y + u.z * v.z) / (Math.hypot(u.x, u.y, u.z) * Math.hypot(v.x, v.y, v.z) || 1))));
-        extended = angle(seg(5, 6), seg(6, 7)) + angle(seg(6, 7), seg(7, 8)) < 1.0;
-      }
-    }
-    if (!tip) { const k = P(parentLeft ? 19 : 20); tip = { x: wr.x + (k.x - wr.x) * 1.6, y: wr.y + (k.y - wr.y) * 1.6 }; }
-    if (!extended) continue;
-    for (const [part, q] of Object.entries(parts)) {
-      let d = dist(tip, q) / unit;
-      if (part.endsWith('Ear')) {
-        // an ear touch must be at ear height: a waving hand up beside the head is not a touch
-        const eyeY = (P(2).y + P(5).y) / 2, mouthY = mid(9, 10).y;
-        if (tip.y < eyeY - unit * 0.6 || tip.y > mouthY + unit * 0.4) continue;
-        d *= 1.4; // and closer than for the nose or mouth
-      }
-      if (touchCand && touchCand.part === part && touchCand.hand === hand) d *= 0.75; // stay on the same part
-      if (d < 1.0 && (!best || d < best.d)) best = { part, hand, d };
-    }
-  }
-  // must stay on the same part for ~0.15 s before Dai reacts (no flicker when a hand passes the face)
-  if (!best) { touchCand = null; touchFrames = 0; return null; }
-  if (touchCand && touchCand.part === best.part && touchCand.hand === best.hand) touchFrames++; else { touchCand = best; touchFrames = 0; }
-  if (touchFrames < 5) return null;
-  const w = Math.round(Math.min(1, Math.max(0, (1.0 - best.d) / 0.45)) * 100) / 100;
-  return { part: best.part, hand: best.hand, w };
-}
+const touchState = {};
 
 function dots(pts, color, r) {
   if (!pts) return;
