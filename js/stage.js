@@ -131,7 +131,7 @@ function setFrame(f) { if (FRAMES[f]) frame = f; }
 let conn = null;
 openStage({
   onCode: (code) => { $('code').textContent = code; $('join').classList.remove('hide'); },
-  onConnect: (c) => { conn = c; $('status').textContent = 'Controller connected'; $('status').className = 'status on'; $('join').classList.add('small'); },
+  onConnect: (how) => { conn = how; $('status').textContent = 'Controller connected' + (how === 'relay' ? ' (relay)' : ''); $('status').className = 'status on'; $('join').classList.add('small'); },
   onClose: () => { conn = null; $('status').textContent = 'Waiting for controller'; $('status').className = 'status'; $('join').classList.remove('small'); },
   onData: (d) => handle(d),
 });

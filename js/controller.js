@@ -29,10 +29,14 @@ $('connect').onclick = () => {
   const code = $('code').value;
   if (code.length !== 4) { setStatus('Type the 4-digit code shown on the big screen'); return; }
   setStatus('Connecting…');
-  joinStage(code, {
-    onOpen: (c) => { conn = c; setStatus('Connected to screen ' + code, true); $('joinbox').classList.add('done'); send({ t: 'mode', mode }); },
+  const link = joinStage(code, {
+    onOpen: () => {
+      conn = link; $('joinbox').classList.add('done'); send({ t: 'mode', mode });
+      const show = () => setStatus('Connected to screen ' + code + (link.route === 'relay' ? ' (via relay)' : ' (direct)'), true);
+      show(); setTimeout(show, 3000); // route may upgrade to direct a moment later
+    },
     onClose: () => { conn = null; setStatus('Disconnected. Type the code again.'); $('joinbox').classList.remove('done'); },
-    onError: (e) => setStatus(e && e.type === 'peer-unavailable' ? 'No screen with that code. Check the number on the TV.' : 'Connection problem: ' + (e && e.type || e)),
+    onError: (e) => { if (!conn) setStatus(e && e.type === 'no-screen' ? 'No screen found with that code. Check the number on the TV and that both have internet.' : 'Connection problem: ' + (e && e.type || e)); },
   });
 };
 $('start').onclick = async () => {
