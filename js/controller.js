@@ -1,7 +1,7 @@
 // Controller (phone / iPad / laptop): camera tracking -> motion data -> Stage.
 import { FilesetResolver, FaceLandmarker, PoseLandmarker, HandLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
-import { joinStage } from './link.js?v=5';
-import { solveFace, solveBody, VoiceMouth } from './solver.js?v=5';
+import { joinStage } from './link.js?v=6';
+import { solveFace, solveBody, VoiceMouth, PointFilter } from './solver.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d');
@@ -9,6 +9,9 @@ const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d')
 let conn = null, mode = 'face', mirror = true, running = false;
 let face = null, pose = null, hand = null, voice = null, stream = null;
 let lastSend = 0, frameN = 0, lastHands = [];
+// smoothing filters (One Euro) for the tracked points
+const fWorld = new PointFilter(1.2, 1.5), fImg = new PointFilter(1.2, 3), fHands = [new PointFilter(1.5, 3), new PointFilter(1.5, 3)];
+let accurate = true;
 let baseline = null, calib = null; // relaxed-face values for this parent (glasses etc.)
 try { baseline = JSON.parse(localStorage.getItem('tw_face_baseline') || 'null'); } catch (e) {}
 
@@ -21,6 +24,8 @@ function setMode(m) {
     ? 'Hold the camera close to your face. Your expressions, eyes and mouth move the character.'
     : 'Stand back so the camera sees you from head to hips (or knees). Your arms, hands and head move the character. Talk and the mouth moves.';
   $('calib').classList.toggle('hide', m !== 'face');
+  $('accwrap').classList.toggle('hide', m !== 'body');
+  fWorld.reset(); fImg.reset(); fHands.forEach((f) => f.reset());
   send({ t: 'mode', mode: m });
   // the camera and microphone stay on: switching mode only changes what is tracked
 }
@@ -29,6 +34,14 @@ $('calib').onclick = () => {
   if (!running) { $('track').textContent = 'Start the camera first'; return; }
   calib = { sums: {}, n: 0, until: performance.now() + 2000 };
   $('calib').textContent = 'Keep a relaxed face… 2 s';
+};
+$('accurate').onchange = async (e) => {
+  accurate = e.target.checked;
+  if (!pose) return;
+  $('track').textContent = 'Switching body model…';
+  const old = pose; pose = null;
+  pose = await make(PoseLandmarker, accurate ? 'pose_landmarker_full.task' : 'pose_landmarker_lite.task', { numPoses: 1 });
+  old.close();
 };
 $('mirror').onchange = (e) => { mirror = e.target.checked; };
 
@@ -66,7 +79,7 @@ async function loadModels() {
   $('loadmsg').textContent = 'Loading tracking (first time can take a few seconds)…';
   [face, pose, hand] = await Promise.all([
     make(FaceLandmarker, 'face_landmarker.task', { numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true }),
-    make(PoseLandmarker, 'pose_landmarker_lite.task', { numPoses: 1 }),
+    make(PoseLandmarker, accurate ? 'pose_landmarker_full.task' : 'pose_landmarker_lite.task', { numPoses: 1 }),
     make(HandLandmarker, 'hand_landmarker.task', { numHands: 2 }),
   ]);
   $('loadmsg').textContent = '';
@@ -130,20 +143,26 @@ function loop() {
       $('track').textContent = 'Face found ✓';
     } else $('track').textContent = 'Looking for your face…';
   } else {
+    if (!pose) return;
     const r = pose.detectForVideo(video, now);
-    if (frameN % 2 === 0) { // hands every other frame to save battery
+    const ts = now / 1000;
+    if (accurate || frameN % 2 === 0) { // fast mode: hands every other frame to save battery
       const hr = hand.detectForVideo(video, now);
       lastHands = (hr.landmarks || []).map((img, i) => ({ image: img, world: hr.worldLandmarks[i] }));
+      // keep each hand's filter attached to the same hand (sorted left-to-right in the image)
+      lastHands.sort((a, b) => a.image[0].x - b.image[0].x);
+      lastHands = lastHands.map((h, i) => ({ image: h.image, world: fHands[i].run(h.world, ts) }));
     }
     if (r.landmarks && r.landmarks.length) {
-      const s = solveBody({ image: r.landmarks[0], world: r.worldLandmarks[0] }, lastHands, mirror);
-      msg = { t: 'm', b: s.b, clear: s.clear, h: s.h, e: voice ? voice.read() : {} };
+      const img = fImg.run(r.landmarks[0], ts), world = fWorld.run(r.worldLandmarks[0], ts);
+      const s = solveBody({ image: img, world }, lastHands, mirror);
+      msg = { t: 'm', b: s.b, h: s.h, e: voice ? voice.read() : {} };
       dots(r.landmarks[0], '#4aa8ff', 5);
       lastHands.forEach((h) => dots(h.image, '#2bb673', 3));
-      $('track').textContent = s.clear.length ? 'Body found ✓ (move back so both arms are seen)' : 'Body found ✓';
+      $('track').textContent = 'Body found ✓' + (s.legs === 2 ? ' · legs ✓' : ' · step back to show your legs');
     } else $('track').textContent = 'Step back so the camera can see you…';
   }
-  if (msg && now - lastSend > 33) { send(msg); lastSend = now; }
+  if (msg && now - lastSend > 30) { msg.ts = now; send(msg); lastSend = now; }
 }
 
 function dots(pts, color, r) {

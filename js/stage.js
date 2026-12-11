@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { openStage } from './link.js?v=5';
+import { openStage } from './link.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 const AVATAR = new URLSearchParams(location.search).get('avatar') || 'assets/dai.vrm';
@@ -136,23 +136,61 @@ openStage({
   onData: (d) => handle(d),
 });
 
+window.__stageHandle = (d) => handle(d); // for testing
 function handle(d) {
   if (!d || typeof d !== 'object') return;
-  if (d.t === 'm') { // motion frame
-    lastData = performance.now();
-    if (d.b) for (const k in d.b) target.bones[k] = d.b[k];
-    if (d.e) target.expr = d.e;
-    if (d.l) target.look = d.l;
-    if (d.h) target.hips = d.h;
-    if (d.clear) for (const k of d.clear) delete target.bones[k];
+  if (d.t === 'm') { // motion frame -> jitter buffer (played back on a steady clock)
+    const now = performance.now();
+    lastData = now;
+    const ts = typeof d.ts === 'number' ? d.ts : now;
+    const o = now - ts;
+    clockOffset = clockOffset === null ? o : Math.min(o, clockOffset + 0.3); // fastest delivery = the real offset
+    if (buf.length && ts <= buf[buf.length - 1].ts) return; // late / duplicate frame
+    buf.push({ ts, d });
+    if (buf.length > 60) buf.shift();
   } else if (d.t === 'mode') {
     setFrame(d.mode === 'face' ? 'face' : 'body');
+    buf.length = 0; clockOffset = null;
     target.bones = {}; target.expr = {}; target.look = null; target.hips = [0, 0, 0]; // new mode: start clean
   } else if (d.t === 'card' && window.showCard) {
     window.showCard(d);
   } else if (d.t === 'hideCard' && window.hideCard) {
     window.hideCard();
   }
+}
+
+// ---------- jitter buffer: play frames 120 ms behind, interpolated ----------
+const buf = []; let clockOffset = null; const DELAY = 120;
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+function sampleBuffer() {
+  if (!buf.length) return;
+  const pt = performance.now() - clockOffset - DELAY;
+  let i = buf.length - 1;
+  while (i > 0 && buf[i].ts > pt) i--;
+  const A = buf[i].d, B = buf[Math.min(i + 1, buf.length - 1)].d;
+  const span = buf[Math.min(i + 1, buf.length - 1)].ts - buf[i].ts;
+  const a = span > 0 ? Math.min(1, Math.max(0, (pt - buf[i].ts) / span)) : 1;
+  const bones = {};
+  for (const k in B.b || {}) {
+    if (A.b && A.b[k]) bones[k] = qa.fromArray(A.b[k]).slerp(qb.fromArray(B.b[k]), a).toArray();
+    else bones[k] = B.b[k];
+  }
+  target.bones = bones;
+  const e = {};
+  for (const k in B.e || {}) e[k] = (A.e && A.e[k] != null ? A.e[k] : B.e[k]) * (1 - a) + B.e[k] * a;
+  target.expr = e;
+  const lerp3 = (x, y) => x.map((v, j) => v * (1 - a) + (y[j] ?? v) * a);
+  target.look = B.l ? (A.l ? lerp3(A.l, B.l) : B.l) : null;
+  target.hips = B.h ? (A.h ? lerp3(A.h, B.h) : B.h) : [0, 0, 0];
+}
+
+// ---------- feet on the floor ----------
+let hipsRest = null, footRestY = 0, hipsDropY = 0;
+const touched = new Set();
+const tmpV = new THREE.Vector3();
+function footY() {
+  const h = vrm.humanoid;
+  return Math.min(h.getRawBoneNode('leftFoot').getWorldPosition(tmpV).y, h.getRawBoneNode('rightFoot').getWorldPosition(tmpV).y);
 }
 
 // ---------- per-frame ----------
@@ -171,12 +209,15 @@ function tick() {
 
   if (vrm) {
     const live = performance.now() - lastData < 1500; // controller is sending
+    if (live) sampleBuffer();
     const id = idle(t, dt);
-    const s = 1 - Math.exp(-dt * 18); // smoothing for live data
+    const s = 1 - Math.exp(-dt * 30); // light extra smoothing (main smoothing is the buffer + filter)
 
     // bones: controller target if present, otherwise idle
     const h = vrm.humanoid;
-    const names = new Set([...Object.keys(id.bones), ...(live ? Object.keys(target.bones) : []), 'rightLowerArm', 'rightHand']);
+    if (!hipsRest) { vrm.update(0); hipsRest = h.getNormalizedBoneNode('hips').position.clone(); footRestY = footY(); }
+    if (live) for (const k in target.bones) touched.add(k);
+    const names = new Set([...Object.keys(id.bones), ...touched, 'rightLowerArm', 'rightHand']);
     for (const name of names) {
       const node = h.getNormalizedBoneNode(name);
       if (!node) continue;
@@ -191,11 +232,10 @@ function tick() {
       node.quaternion.slerp(q, live ? s : 1 - Math.exp(-dt * 8));
     }
     const hips = h.getNormalizedBoneNode('hips');
-    if (hips) {
-      const tgt = live ? target.hips : [0, 0, 0];
-      hips.position.x += ((tgt[0] || 0) - hips.position.x) * s;
-      hips.position.z += ((tgt[2] || 0) - hips.position.z) * s;
-    }
+    const tgt = live ? target.hips : [0, 0, 0];
+    hips.position.x += (hipsRest.x + (tgt[0] || 0) - hips.position.x) * s;
+    hips.position.z += (hipsRest.z + (tgt[2] || 0) - hips.position.z) * s;
+    hips.position.y = hipsRest.y + hipsDropY;
 
     // expressions
     const em = vrm.expressionManager;
@@ -216,6 +256,9 @@ function tick() {
     if (vrm.lookAt) { vrm.lookAt.yaw = cur.look[0]; vrm.lookAt.pitch = cur.look[1]; }
 
     vrm.update(dt);
+    // keep the lowest foot on the floor: bending knees lowers the body instead of sinking the feet
+    const err = footRestY - footY();
+    hipsDropY = Math.max(-0.45, Math.min(0.05, hipsDropY + err * 0.5));
   }
   renderer.render(scene, camera);
 }

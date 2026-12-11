@@ -66,8 +66,37 @@ export function solveFace(blendshapes, matrix, mirror, baseline) {
   return { b, e, l: [Math.round(yaw), Math.round(pitch)] };
 }
 
+// ---------- SMOOTHING: One Euro filter ----------
+// Removes the shake when still, stays quick when moving fast (standard in motion capture).
+class OneEuro {
+  constructor(minCutoff = 1.0, beta = 0.4, dCutoff = 1.0) { Object.assign(this, { minCutoff, beta, dCutoff, x: null, dx: 0, t: 0 }); }
+  static a(cut, dt) { const r = 2 * Math.PI * cut * dt; return r / (r + 1); }
+  f(v, t) {
+    if (this.x === null) { this.x = v; this.t = t; return v; }
+    const dt = Math.max(1e-3, t - this.t); this.t = t;
+    const dx = (v - this.x) / dt;
+    this.dx += OneEuro.a(this.dCutoff, dt) * (dx - this.dx);
+    const cut = this.minCutoff + this.beta * Math.abs(this.dx);
+    this.x += OneEuro.a(cut, dt) * (v - this.x);
+    return this.x;
+  }
+}
+export class PointFilter {
+  constructor(minCutoff, beta) { this.m = minCutoff; this.b = beta; this.fs = []; }
+  // pts: array of {x,y,z,visibility?}; t in seconds. Returns filtered copies.
+  run(pts, t) {
+    return pts.map((p, i) => {
+      if (!this.fs[i]) this.fs[i] = [new OneEuro(this.m, this.b), new OneEuro(this.m, this.b), new OneEuro(this.m, this.b)];
+      const f = this.fs[i];
+      return { x: f[0].f(p.x, t), y: f[1].f(p.y, t), z: f[2].f(p.z, t), visibility: p.visibility };
+    });
+  }
+  reset() { this.fs = []; }
+}
+
 // ---------- FULL-BODY MODE ----------
-const P = { nose: 0, lEar: 7, rEar: 8, lSh: 11, rSh: 12, lEl: 13, rEl: 14, lWr: 15, rWr: 16, lHip: 23, rHip: 24 };
+const P = { nose: 0, lEar: 7, rEar: 8, lSh: 11, rSh: 12, lEl: 13, rEl: 14, lWr: 15, rWr: 16, lHip: 23, rHip: 24,
+  lKn: 25, rKn: 26, lAn: 27, rAn: 28, lHeel: 29, rHeel: 30, lToe: 31, rToe: 32 };
 const FINGERS = { Thumb: [1, 2, 3, 4], Index: [5, 6, 7, 8], Middle: [9, 10, 11, 12], Ring: [13, 14, 15, 16], Little: [17, 18, 19, 20] };
 const SEG = { Thumb: ['Metacarpal', 'Proximal', 'Distal'], other: ['Proximal', 'Intermediate', 'Distal'] };
 
@@ -80,39 +109,76 @@ function quatFromFrame(xAxis, upHint) {
 }
 const half = (q) => Q().slerp(q, 0.5);
 const arr = (q) => q.toArray().map((n) => Math.round(n * 1000) / 1000);
+const sstep = (a, b, t) => { t = clamp((t - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+// limit a rotation to maxAngle (radians) — stops shoulders/hips spinning into strange poses
+function limit(q, maxAngle) {
+  const ang = 2 * Math.acos(clamp(Math.abs(q.w), 0, 1));
+  return ang <= maxAngle ? q : Q().slerp(q, maxAngle / ang);
+}
+
+// Hinge limb (arm or leg): the bend plane fixes the twist, so forearms/shins never flip.
+// a0: rest direction of the limb, bend0: the way the joint bends at rest (elbow forward, knee back).
+const lastN = {};
+function hingeLimb(key, a0, bend0, upperDir, lowerDir, maxBend) {
+  const n0 = V().crossVectors(a0, bend0).normalize();
+  const aU = upperDir.clone().normalize();
+  let aL = lowerDir.clone().normalize();
+  const swing = Q().setFromUnitVectors(a0, aU);
+  const nFallback = n0.clone().applyQuaternion(swing);
+  let bend = aU.angleTo(aL);
+  const nMeas = V().crossVectors(aU, aL);
+  let w = sstep(0.15, 0.45, bend);
+  if (nMeas.lengthSq() < 1e-8 || nMeas.normalize().dot(nFallback) < -0.2) w = 0; // would bend the wrong way: treat as straight
+  let n = nFallback.clone().lerp(nMeas, w);
+  // remove the part along the limb, keep continuity with last frame
+  n.sub(aU.clone().multiplyScalar(n.dot(aU))).normalize();
+  if (lastN[key] && n.dot(lastN[key]) < 0.2) n.lerp(lastN[key], 0.5).normalize();
+  lastN[key] = n.clone();
+  // joint limit: no bending backwards, not past maxBend
+  if (w === 0) bend = 0;
+  bend = clamp(bend, 0, maxBend);
+  const c0 = V().crossVectors(a0, n0);
+  const R0 = basis(a0, n0, c0).transpose();
+  const Uw = Q().setFromRotationMatrix(basis(aU, n, V().crossVectors(aU, n)).multiply(R0));
+  const Hinge = Q().setFromAxisAngle(n0, bend); // rotate about the joint axis in the limb's own space
+  // direction of the bend in rest space: a0 rotated about n0 must go toward bend0
+  const test = a0.clone().applyQuaternion(Hinge);
+  const Hl = test.dot(bend0) >= 0 ? Hinge : Q().setFromAxisAngle(n0, -bend);
+  const Lw = Uw.clone().multiply(Hl);
+  return { Uw, Lw, Ll: Hl };
+}
 
 // pose: {world: [...33], image: [...33]} ; hands: [{world:[21], image:[21]}]
 export function solveBody(pose, hands, mirror) {
   const W = pose.world, I = pose.image;
   const to = (p) => V(mirror ? -p.x : p.x, -p.y, -p.z);
-  // character side -> parent's landmark index
   const side = (charLeft, l, r) => (charLeft !== mirror ? l : r);
   const pt = (charLeft, l, r) => to(W[side(charLeft, l, r)]);
   const vis = (charLeft, l, r) => (I[side(charLeft, l, r)].visibility ?? 1);
 
   const b = {}, clear = [];
-  // torso
   const shL = pt(true, P.lSh, P.rSh), shR = pt(false, P.lSh, P.rSh);
   const hipL = pt(true, P.lHip, P.rHip), hipR = pt(false, P.lHip, P.rHip);
   const shMid = shL.clone().add(shR).multiplyScalar(0.5), hipMid = hipL.clone().add(hipR).multiplyScalar(0.5);
-  const up = shMid.clone().sub(hipMid);
   const hipsSeen = vis(true, P.lHip, P.rHip) > 0.5 && vis(false, P.lHip, P.rHip) > 0.5;
-  let T = quatFromFrame(shL.clone().sub(shR), hipsSeen ? up : V(0, 1, 0));
-  // soften: keep the torso within a natural range
-  T = Q().slerp(T, 0.8);
-  const Th = half(T);
-  b.spine = arr(Th); b.chest = arr(Th); b.upperChest = arr(Q());
+  const up = hipsSeen ? shMid.clone().sub(hipMid) : V(0, 1, 0);
 
-  // head (from nose and ears)
+  // pelvis (hips) and torso
+  const Hp = limit(hipsSeen ? quatFromFrame(hipL.clone().sub(hipR), V(0, 1, 0)) : Q(), 1.2);
+  const Tw = limit(quatFromFrame(shL.clone().sub(shR), up), 1.3);
+  const Tl = limit(Hp.clone().invert().multiply(Tw), 0.9);
+  const Th = half(Tl);
+  b.hips = arr(Hp); b.spine = arr(Th); b.chest = arr(Th); b.upperChest = arr(Q());
+  const T = Hp.clone().multiply(Tl); // chest world rotation
+
+  // head
   const earL = pt(true, P.lEar, P.rEar), earR = pt(false, P.lEar, P.rEar);
   const nose = to(W[P.nose]);
   const earMid = earL.clone().add(earR).multiplyScalar(0.5);
-  const fwd = nose.clone().sub(earMid);
-  const across = earL.clone().sub(earR);
-  const yAxis = V().crossVectors(fwd, across).normalize(); // up
-  let Hw = quatFromFrame(across, yAxis);
-  Hw.multiply(Q().setFromEuler(new THREE.Euler(-0.3, 0, 0))); // nose sits below the ears
-  const Hl = T.clone().invert().multiply(Hw);
+  const fwd = nose.clone().sub(earMid), across = earL.clone().sub(earR);
+  let Hw = quatFromFrame(across, V().crossVectors(fwd, across).normalize());
+  Hw.multiply(Q().setFromEuler(new THREE.Euler(-0.3, 0, 0)));
+  const Hl = limit(T.clone().invert().multiply(Hw), 1.1);
   b.neck = arr(half(Hl)); b.head = arr(half(Hl));
 
   // arms + hands
@@ -121,14 +187,11 @@ export function solveBody(pose, hands, mirror) {
     const ok = vis(charLeft, P.lSh, P.rSh) > 0.5 && vis(charLeft, P.lEl, P.rEl) > 0.4 && vis(charLeft, P.lWr, P.rWr) > 0.4;
     if (!ok) { clear.push(S + 'UpperArm', S + 'LowerArm', S + 'Hand'); continue; }
     const sh = pt(charLeft, P.lSh, P.rSh), el = pt(charLeft, P.lEl, P.rEl), wr = pt(charLeft, P.lWr, P.rWr);
-    const rest = V(charLeft ? 1 : -1, 0, 0);
-    const Uw = Q().setFromUnitVectors(rest, el.clone().sub(sh).normalize());
-    const Lw = Q().setFromUnitVectors(rest, wr.clone().sub(el).normalize());
-    // keep the forearm twist sensible by limiting it to the bend plane
-    b[S + 'UpperArm'] = arr(T.clone().invert().multiply(Uw));
-    b[S + 'LowerArm'] = arr(Uw.clone().invert().multiply(Lw));
+    const a0 = V(charLeft ? 1 : -1, 0, 0);
+    const L = hingeLimb(S + 'Arm', a0, V(0, 0, 1), el.clone().sub(sh), wr.clone().sub(el), 2.5);
+    b[S + 'UpperArm'] = arr(limit(T.clone().invert().multiply(L.Uw), 2.9));
+    b[S + 'LowerArm'] = arr(L.Ll);
 
-    // hand (matched to this wrist by image position)
     const wrImg = I[side(charLeft, P.lWr, P.rWr)];
     let best = null, bd = 0.12;
     for (const h of hands) {
@@ -142,13 +205,9 @@ export function solveBody(pose, hands, mirror) {
     let n, s;
     if (charLeft) { n = V().crossVectors(f, sRaw).normalize(); s = V().crossVectors(n, f); }
     else { n = V().crossVectors(sRaw, f).normalize(); s = V().crossVectors(f, n); }
-    const M = basis(f, s, n);
     const R0 = charLeft ? basis(V(1, 0, 0), V(0, 0, 1), V(0, -1, 0)) : basis(V(-1, 0, 0), V(0, 0, 1), V(0, -1, 0));
-    const Rm = M.clone().multiply(R0.clone().transpose());
-    const Hq = Q().setFromRotationMatrix(Rm);
-    b[S + 'Hand'] = arr(Lw.clone().invert().multiply(Hq));
-
-    // fingers: curl from joint angles
+    const Hq = Q().setFromRotationMatrix(basis(f, s, n).multiply(R0.clone().transpose()));
+    b[S + 'Hand'] = arr(limit(L.Lw.clone().invert().multiply(Hq), 1.4));
     for (const [name, ids] of Object.entries(FINGERS)) {
       const pts = [H[0], ...ids.map((i) => H[i])];
       const segs = name === 'Thumb' ? SEG.Thumb : SEG.other;
@@ -156,18 +215,35 @@ export function solveBody(pose, hands, mirror) {
         const a = pts[k + 1].clone().sub(pts[k]), c = pts[k + 2].clone().sub(pts[k + 1]);
         let ang = clamp(a.angleTo(c), 0, 1.6);
         if (name !== 'Thumb' && k === 0) ang = clamp(ang - 0.15, 0, 1.6);
-        let q;
-        if (name === 'Thumb') q = Q().setFromEuler(new THREE.Euler(0, (charLeft ? -1 : 1) * ang * 0.6, 0));
-        else q = Q().setFromEuler(new THREE.Euler(0, 0, (charLeft ? -1 : 1) * ang));
+        const q = name === 'Thumb' ? Q().setFromEuler(new THREE.Euler(0, (charLeft ? -1 : 1) * ang * 0.6, 0))
+          : Q().setFromEuler(new THREE.Euler(0, 0, (charLeft ? -1 : 1) * ang));
         b[S + name + segs[k]] = arr(q);
       }
     }
   }
 
-  // sideways stepping: move the whole character a little
+  // legs
+  let legs = 0;
+  for (const charLeft of [true, false]) {
+    const S = charLeft ? 'left' : 'right';
+    const ok = hipsSeen && vis(charLeft, P.lKn, P.rKn) > 0.5 && vis(charLeft, P.lAn, P.rAn) > 0.5;
+    if (!ok) { clear.push(S + 'UpperLeg', S + 'LowerLeg', S + 'Foot'); continue; }
+    legs++;
+    const hp = pt(charLeft, P.lHip, P.rHip), kn = pt(charLeft, P.lKn, P.rKn), an = pt(charLeft, P.lAn, P.rAn);
+    const Lg = hingeLimb(S + 'Leg', V(0, -1, 0), V(0, 0, -1), kn.clone().sub(hp), an.clone().sub(kn), 2.4);
+    b[S + 'UpperLeg'] = arr(limit(Hp.clone().invert().multiply(Lg.Uw), 1.9));
+    b[S + 'LowerLeg'] = arr(Lg.Ll);
+    if (vis(charLeft, P.lToe, P.rToe) > 0.5 && vis(charLeft, P.lHeel, P.rHeel) > 0.5) {
+      const heel = pt(charLeft, P.lHeel, P.rHeel), toe = pt(charLeft, P.lToe, P.rToe);
+      const Fw = Q().setFromUnitVectors(V(0, -0.25, 1).normalize(), toe.clone().sub(heel).normalize());
+      b[S + 'Foot'] = arr(limit(Lg.Lw.clone().invert().multiply(Fw), 0.8));
+    }
+  }
+
+  // sideways stepping moves the whole character
   const hx = (I[P.lHip].x + I[P.rHip].x) / 2;
   const off = clamp((mirror ? 0.5 - hx : hx - 0.5) * 1.2, -0.45, 0.45);
-  return { b, clear, h: [Math.round(off * 1000) / 1000, 0, 0] };
+  return { b, clear, h: [Math.round(off * 1000) / 1000, 0, 0], legs };
 }
 
 // ---------- VOICE -> MOUTH (full-body mode) ----------
