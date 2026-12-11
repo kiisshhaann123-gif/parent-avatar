@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { openStage } from './link.js';
+import { openStage } from './link.js?v=4';
 
 const $ = (id) => document.getElementById(id);
 const AVATAR = new URLSearchParams(location.search).get('avatar') || 'assets/dai.vrm';

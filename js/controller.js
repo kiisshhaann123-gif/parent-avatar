@@ -1,7 +1,7 @@
 // Controller (phone / iPad / laptop): camera tracking -> motion data -> Stage.
 import { FilesetResolver, FaceLandmarker, PoseLandmarker, HandLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
-import { joinStage } from './link.js';
-import { solveFace, solveBody, VoiceMouth } from './solver.js';
+import { joinStage } from './link.js?v=4';
+import { solveFace, solveBody, VoiceMouth } from './solver.js?v=4';
 
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d');
