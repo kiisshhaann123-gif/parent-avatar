@@ -40,3 +40,5 @@
 .row { display: flex; gap: 10px; } .row .btn { flex: 1; font-size: 16px; }
 .ver { margin-top: 14px; font-size: 12px; color: #a99bc0; text-align: center; }
 /* the camera preview and status sit lower on the big screen while the sheet is closed */
+
+.btn.rec { display: block; width: 100%; margin: 6px 0; background: #8a6bd1; font-size: 15px; padding: 10px; }

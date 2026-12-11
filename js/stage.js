@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { openStage } from './link.js?v=14';
-import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=14';
-import { ART, sticker } from './art.js?v=14';
+import { openStage } from './link.js?v=15';
+import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=15';
+import { ART, sticker } from './art.js?v=15';
 loadWords();
 
 const $ = (id) => document.getElementById(id);
@@ -296,7 +296,7 @@ function applyTouch(dt) {
   }
   // help him reach (his arms are short for his big head): lean the head into the finger, bring the shoulder forward
   const front = !touchPart.endsWith('Ear');
-  if (front) head.quaternion.multiply(axisQ(1, 0, 0, w * 0.12));
+  if (front) head.quaternion.multiply(axisQ(1, 0, 0, w * 0.06));
   else head.quaternion.multiply(axisQ(0, 0, 1, (touchPart.startsWith(S) ? -1 : 1) * sgn * w * 0.08));
   if (shoulder) shoulder.quaternion.multiply(axisQ(0, 1, 0, -sgn * w * 0.35)).multiply(axisQ(0, 0, 1, sgn * w * 0.2));
   // full pointing finger first (it changes where the fingertip is)

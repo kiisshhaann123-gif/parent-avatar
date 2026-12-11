@@ -1,10 +1,10 @@
 // Controller (phone / iPad / laptop): camera tracking -> motion data -> Stage.
 import { FilesetResolver, FaceLandmarker, PoseLandmarker, HandLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
 import * as THREE from 'three';
-import { joinStage } from './link.js?v=14';
-import { solveFace, solveBody, VoiceMouth, PointFilter } from './solver.js?v=14';
-import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=14';
-import { ART } from './art.js?v=14';
+import { joinStage } from './link.js?v=15';
+import { solveFace, solveBody, VoiceMouth, PointFilter } from './solver.js?v=15';
+import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=15';
+import { ART } from './art.js?v=15';
 
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d');
@@ -152,6 +152,7 @@ function loop() {
         for (const k of ['aa', 'ih', 'ou', 'ee', 'oh']) s.e[k] = Math.max(s.e[k] || 0, v[k] || 0);
       }
       msg = { t: 'm', b: s.b, e: s.e, l: s.l };
+      if (rec) recordFrame(now, null, null, { cats: cats, matrix: m });
       dots(r.faceLandmarks[0], '#ff5d8f', 3);
       $('track').textContent = 'Face found ✓';
     } else $('track').textContent = 'Looking for your face…';
@@ -164,11 +165,14 @@ function loop() {
     hs.sort((a, b) => a.image[0].x - b.image[0].x); // keep each filter on the same hand
     lastHands = hs.map((h, i) => ({ image: fHandsImg[i].run(h.image, ts), world: fHands[i].run(h.world, ts) }));
     // face expressions too (every other frame is plenty when standing back)
+    let faceFresh = false;
     if (frameN % 2 === 0) {
       const fr = face.detectForVideo(video, now);
       lastFace = fr.faceBlendshapes && fr.faceBlendshapes.length
         ? { cats: fr.faceBlendshapes[0].categories, matrix: fr.facialTransformationMatrixes && fr.facialTransformationMatrixes[0] ? fr.facialTransformationMatrixes[0].data : null } : null;
+      faceFresh = true;
     }
+    if (rec) recordFrame(now, r, hr, faceFresh ? lastFace : undefined);
     let e = {}, l = null;
     if (lastFace) { const fs = solveFace(lastFace.cats, null, mirror, baseline); e = fs.e; l = fs.l; }
     if (voice) { const v = voice.read(); for (const k of ['aa', 'ih', 'ou', 'ee', 'oh']) e[k] = Math.max(e[k] || 0, v[k] || 0); }
@@ -180,7 +184,7 @@ function loop() {
       if (lastFace && lastFace.matrix) {
         const eu = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().fromArray(lastFace.matrix), 'YXZ');
         const [hp] = fHead.run([{ x: eu.x, y: mirror ? -eu.z : eu.z, z: 0 }], ts);
-        const pitch = Math.max(-0.35, Math.min(0.35, hp.x)) * 0.5, roll = Math.max(-0.35, Math.min(0.35, hp.y)) * 0.5;
+        const pitch = Math.max(-0.25, Math.min(0.25, hp.x)) * 0.5, roll = Math.max(-0.2, Math.min(0.2, hp.y)) * 0.5; // gentle: whole head at most ~14° nod, ~11° tilt
         const hq = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, roll)).toArray().map((n) => Math.round(n * 1000) / 1000);
         s.b.neck = hq; s.b.head = hq;
       }
@@ -196,6 +200,38 @@ function loop() {
   }
   if (msg && now - lastSend > 30) { msg.ts = now; send(msg); lastSend = now; }
 }
+
+// ---------- 📼 record raw tracking (for tuning): 30 s of tracker data, saved as a small file ----------
+let rec = null;
+const R4 = (v) => Math.round(v * 10000) / 10000;
+function recordFrame(now, pr, hr, faceData) {
+  const f = { t: Math.round(now - rec.t0) };
+  if (pr && pr.landmarks && pr.landmarks.length) {
+    f.img = pr.landmarks[0].map((p) => [R4(p.x), R4(p.y), R4(p.z), R4(p.visibility ?? 1)]);
+    f.world = pr.worldLandmarks[0].map((p) => [R4(p.x), R4(p.y), R4(p.z)]);
+  }
+  if (hr) f.hands = (hr.landmarks || []).map((im, i) => ({ img: im.map((p) => [R4(p.x), R4(p.y)]), world: hr.worldLandmarks[i].map((p) => [R4(p.x), R4(p.y), R4(p.z)]) }));
+  if (faceData) f.face = { cats: Object.fromEntries(faceData.cats.map((c) => [c.categoryName, R4(c.score)])), matrix: faceData.matrix ? Array.from(faceData.matrix).map(R4) : null };
+  rec.frames.push(f);
+  const left = Math.ceil((rec.t0 + 30000 - now) / 1000);
+  $('recBtn').textContent = `📼 Recording… ${left}s (tap to stop)`;
+  if (left <= 0) stopRecording();
+}
+function stopRecording() {
+  if (!rec) return;
+  const data = { app: 'teach-with-me', version: 15, mode, mirror, w: video.videoWidth, h: video.videoHeight, ua: navigator.userAgent, frames: rec.frames };
+  rec = null;
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const name = 'tracking-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  $('recBtn').textContent = '📼 Saved ' + name + ' (tap to record again)';
+}
+$('recBtn').onclick = () => {
+  if (!running) { $('track').textContent = 'Start the camera first'; return; }
+  if (rec) { stopRecording(); return; }
+  rec = { t0: performance.now(), frames: [] };
+};
 
 // ---------- touching the face: which part is the index fingertip on? ----------
 // Measured in the camera picture against the parent's own nose, mouth, eyes and ears.
@@ -229,6 +265,12 @@ function findTouch(I, hands, aspect) {
     if (!extended) continue;
     for (const [part, q] of Object.entries(parts)) {
       let d = dist(tip, q) / unit;
+      if (part.endsWith('Ear')) {
+        // an ear touch must be at ear height: a waving hand up beside the head is not a touch
+        const eyeY = (P(2).y + P(5).y) / 2, mouthY = mid(9, 10).y;
+        if (tip.y < eyeY - unit * 0.6 || tip.y > mouthY + unit * 0.4) continue;
+        d *= 1.4; // and closer than for the nose or mouth
+      }
       if (touchCand && touchCand.part === part && touchCand.hand === hand) d *= 0.75; // stay on the same part
       if (d < 1.0 && (!best || d < best.d)) best = { part, hand, d };
     }

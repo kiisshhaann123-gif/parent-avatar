@@ -225,9 +225,13 @@ export function solveBody(pose, hands, mirror, hold = null) {
       const lastT = this_lastTwist[S] ?? tAng;
       if (Math.abs(tAng - lastT) > 2.4) tAng = lastT;                // ignore sudden flips (tracker mixing up front/back)
       tAng = clamp(tAng, -1.7, 1.7); this_lastTwist[S] = tAng;
+      // a hanging, relaxed arm keeps a relaxed wrist (the tracker's wrist angle is unreliable there)
+      const fore = V(charLeft ? 1 : -1, 0, 0).applyQuaternion(L.Lw);
+      const hang = sstep(-0.5, -0.85, fore.y);               // 0 = forearm level/up, 1 = hanging down
+      tAng *= 1 - 0.6 * hang;
       const half = Q().setFromAxisAngle(V(1, 0, 0), tAng / 2);
       b[S + 'LowerArm'] = arr(L.Ll.clone().multiply(half));
-      b[S + 'Hand'] = arr(limit(swing, 0.7).multiply(half));
+      b[S + 'Hand'] = arr(limit(Q().slerp(swing, 1 - 0.75 * hang), 0.5).multiply(half));
       const curls = {};
       for (const [name, ids] of Object.entries(FINGERS)) {
         const pts = [H[0], ...ids.map((i) => H[i])];

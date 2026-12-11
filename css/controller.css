@@ -34,3 +34,5 @@ html, body.ctrl { overflow-y: auto; height: auto; min-height: 100%; }
 .pic svg { width: 100%; height: auto; display: block; }
 .pic.on { border-color: #ff5d8f; background: #fff0f5; }
 .items .row .btn { flex: 1; }
+
+.btn.rec { display: block; width: 100%; margin: 6px 0; background: #8a6bd1; font-size: 15px; padding: 10px; }
