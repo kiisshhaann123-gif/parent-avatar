@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>FUN LINGO · Teach with me · All-in-one</title>
+<link rel="stylesheet" href="css/style.css?v=14">
+<link rel="stylesheet" href="css/solo.css?v=14">
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three/three.module.min.js",
+  "three/addons/": "./lib/three/addons/",
+  "@pixiv/three-vrm": "./lib/vrm/three-vrm.module.min.js"
+} }
+</script>
+</head>
+<body class="stage solo" data-solo="1">
+  <div class="sky"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i></div>
+  <canvas id="view"></canvas>
+  <div id="loading" class="loading">Loading character…</div>
+  <div id="card" class="card hide"></div>
+  <div id="sound" class="hide"></div>
+
+  <!-- small camera preview (tap to hide on the big screen) -->
+  <div id="camthumb" class="camthumb">
+    <video id="cam" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div id="track" class="track-pill"></div>
+
+  <div id="startwrap" class="startwrap">
+    <h1>Teach with me</h1>
+    <p>All-in-one: this device tracks you and shows Dai. Mirror this screen to your TV (HDMI cable, AirPlay or Chromecast), then stand back.</p>
+    <button id="start" class="btn pink big">▶ Start camera</button>
+    <div id="loadmsg" class="loadmsg"></div>
+  </div>
+
+  <button id="gear" class="gear" title="Pictures and settings">⚙︎</button>
+  <aside id="sheet" class="sheet hide">
+    <button id="close" class="close">✕</button>
+    <div class="modes">
+      <button class="mode" data-mode="face">😊 Face</button>
+      <button class="mode" data-mode="body">🧍 Full body</button>
+    </div>
+    <p id="hint" class="hint"></p>
+    <button id="calib" class="btn blue calib">🙂 Calibrate my face</button>
+    <label id="accwrap" class="toggle hide"><input id="accurate" type="checkbox" checked> Accurate body tracking</label>
+    <label class="toggle"><input id="mirror" type="checkbox" checked> Mirror (character copies you like a mirror)</label>
+    <label class="toggle"><input id="showcam" type="checkbox" checked> Show my camera in the corner</label>
+
+    <section id="items" class="items hide">
+      <div class="langs">
+        <label>Teach <select id="learnLang"></select></label>
+        <label>Home <select id="homeLang"></select></label>
+        <label>Hand <select id="handSel"><option value="auto">Auto</option><option value="right">Dai's right</option><option value="left">Dai's left</option></select></label>
+      </div>
+      <div id="tabs" class="tabs"></div>
+      <div id="grid" class="grid"></div>
+      <div class="row">
+        <button id="sayAgain" class="btn blue">🔊 Say again</button>
+        <button id="putAway" class="btn pink">✋ Put away</button>
+      </div>
+    </section>
+    <div class="ver">all-in-one · version 14</div>
+  </aside>
+
+  <!-- not used on this page, kept so the shared controller code finds them -->
+  <div class="hide"><div id="joinbox"></div><input id="code"><button id="connect"></button><div id="status"></div><div id="join"></div><button id="full"></button></div>
+
+  <script type="module" src="js/stage.js?v=14"></script>
+  <script type="module" src="js/controller.js?v=14"></script>
+  <script type="module" src="js/solo.js?v=14"></script>
+</body>
+</html>

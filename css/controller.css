@@ -23,3 +23,14 @@ html, body.ctrl { overflow-y: auto; height: auto; min-height: 100%; }
 .loadmsg { position: absolute; left: 0; right: 0; bottom: 46px; text-align: center; color: #fff; font-weight: 700; }
 .track { text-align: center; font-weight: 800; margin-top: 8px; color: #6b5a8a; min-height: 22px; }
 .calib { display: block; width: 100%; margin: 4px 0 10px; font-size: 16px; padding: 10px; }
+
+.items .langs { display: flex; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 700; color: #6b5a8a; }
+.items select { font-size: 15px; padding: 4px 6px; border-radius: 10px; border: 2px solid #e9e1f5; font-family: inherit; }
+.tabs { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0 8px; }
+.tab { border: 0; background: #f3eefb; color: #5b4a7a; border-radius: 999px; padding: 8px 14px; font-weight: 800; font-family: inherit; font-size: 15px; white-space: nowrap; }
+.tab.active { background: #ff5d8f; color: #fff; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.pic { border: 3px solid #f0e8fa; background: #fff; border-radius: 18px; padding: 6px; font-family: inherit; font-weight: 800; color: #3b2a55; font-size: 14px; }
+.pic svg { width: 100%; height: auto; display: block; }
+.pic.on { border-color: #ff5d8f; background: #fff0f5; }
+.items .row .btn { flex: 1; }

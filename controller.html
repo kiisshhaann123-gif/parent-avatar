@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FUN LINGO · Teach with me · Controller</title>
-<link rel="stylesheet" href="css/style.css?v=6">
-<link rel="stylesheet" href="css/controller.css?v=6">
+<link rel="stylesheet" href="css/style.css?v=14">
+<link rel="stylesheet" href="css/controller.css?v=14">
 <script src="lib/peer/peerjs.min.js"></script>
-<script src="lib/mqtt/mqtt.min.js?v=6"></script>
+<script src="lib/mqtt/mqtt.min.js?v=14"></script>
 <script type="importmap">
 { "imports": { "three": "./lib/three/three.module.min.js" } }
 </script>
@@ -22,7 +22,7 @@
         <button id="connect" class="btn pink">Connect</button>
       </div>
       <div id="status" class="status">Not connected</div>
-      <div class="ver" style="font-size:12px;color:#a99bc0">version 6</div>
+      <div class="ver" style="font-size:12px;color:#a99bc0">version 14</div>
     </section>
 
     <section class="box">
@@ -36,6 +36,20 @@
       <label class="toggle"><input id="mirror" type="checkbox" checked> Mirror (character copies you like a mirror)</label>
     </section>
 
+    <section id="items" class="box items hide">
+      <div class="langs">
+        <label>Teach <select id="learnLang"></select></label>
+        <label>Home <select id="homeLang"></select></label>
+        <label>Hand <select id="handSel"><option value="auto">Auto</option><option value="right">Dai's right</option><option value="left">Dai's left</option></select></label>
+      </div>
+      <div id="tabs" class="tabs"></div>
+      <div id="grid" class="grid"></div>
+      <div class="row">
+        <button id="sayAgain" class="btn blue">🔊 Say again</button>
+        <button id="putAway" class="btn pink">✋ Put away</button>
+      </div>
+    </section>
+
     <section class="box camwrap">
       <video id="cam" playsinline muted></video>
       <canvas id="overlay"></canvas>
@@ -44,6 +58,6 @@
       <div id="track" class="track"></div>
     </section>
   </main>
-  <script type="module" src="js/controller.js?v=6"></script>
+  <script type="module" src="js/controller.js?v=14"></script>
 </body>
 </html>

@@ -25,9 +25,10 @@ export function solveFace(blendshapes, matrix, mirror, baseline) {
 
   const boost = (v, k = 1.4) => clamp(v * k, 0, 1);
   const e = {};
-  e.blink = 0; // stops the idle auto-blink while the face is tracked
-  e.blinkLeft = clamp((cL('eyeBlink') - 0.15) / 0.55, 0, 1);
-  e.blinkRight = clamp((cR('eyeBlink') - 0.15) / 0.55, 0, 1);
+  // blinks: only a FULLY closed eye counts (half-closed readings, e.g. from glasses, are ignored);
+  // the stage also blinks by itself every 3-4 s
+  e.blinkLeft = cL('eyeBlink') > 0.6 ? 1 : 0;
+  e.blinkRight = cR('eyeBlink') > 0.6 ? 1 : 0;
   const jaw = g('jawOpen');
   const pucker = g('mouthPucker'), funnel = g('mouthFunnel');
   const stretch = (g('mouthStretchLeft') + g('mouthStretchRight')) / 2;
@@ -148,102 +149,140 @@ function hingeLimb(key, a0, bend0, upperDir, lowerDir, maxBend) {
   return { Uw, Lw, Ll: Hl };
 }
 
-// pose: {world: [...33], image: [...33]} ; hands: [{world:[21], image:[21]}]
-export function solveBody(pose, hands, mirror) {
+const this_lastTwist = {};
+// keep only the sideways lean / forward nod of a rotation: no turning away from the camera
+function noYaw(q, maxLean = 0.35, maxNod = 0.35) {
+  const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+  return Q().setFromEuler(new THREE.Euler(clamp(e.x, -maxNod, maxNod), 0, clamp(e.z, -maxLean, maxLean), 'YXZ'));
+}
+const HAND_POSES = {
+  point: { Thumb: [0.3, 0.5, 0.4], Index: [0, 0, 0], Middle: [1.4, 1.5, 1.0], Ring: [1.4, 1.5, 1.0], Little: [1.4, 1.5, 1.0] },
+  fist: { Thumb: [0.4, 0.7, 0.6], Index: [1.4, 1.5, 1.0], Middle: [1.4, 1.5, 1.0], Ring: [1.4, 1.5, 1.0], Little: [1.4, 1.5, 1.0] },
+  hold: { Thumb: [0.3, 0.5, 0.4], Index: [0.8, 0.9, 0.6], Middle: [0.9, 1.0, 0.6], Ring: [0.9, 1.0, 0.6], Little: [0.9, 1.0, 0.6] },
+};
+
+// Full-body solve. The body and head always face the camera (no turning); arms and legs move in 3D.
+// Any part the camera can't see clearly is left out, so the stage shows its rest pose.
+// pose: {world: [...33], image: [...33]} ; hands: [{world:[21], image:[21]}] ; hold: 'left' | 'right' | null
+export function solveBody(pose, hands, mirror, hold = null) {
   const W = pose.world, I = pose.image;
   const to = (p) => V(mirror ? -p.x : p.x, -p.y, -p.z);
   const side = (charLeft, l, r) => (charLeft !== mirror ? l : r);
   const pt = (charLeft, l, r) => to(W[side(charLeft, l, r)]);
-  const vis = (charLeft, l, r) => (I[side(charLeft, l, r)].visibility ?? 1);
+  // the tracker's own confidence only (as in the version that moved best)
+  const seenAt = (i, v = 0.4) => (I[i].visibility ?? 1) > v;
+  const seen = (charLeft, l, r, v = 0.4) => seenAt(side(charLeft, l, r), v);
 
-  const b = {}, clear = [];
+  const b = {}, gestures = {};
+
   const shL = pt(true, P.lSh, P.rSh), shR = pt(false, P.lSh, P.rSh);
   const hipL = pt(true, P.lHip, P.rHip), hipR = pt(false, P.lHip, P.rHip);
   const shMid = shL.clone().add(shR).multiplyScalar(0.5), hipMid = hipL.clone().add(hipR).multiplyScalar(0.5);
-  const hipsSeen = vis(true, P.lHip, P.rHip) > 0.5 && vis(false, P.lHip, P.rHip) > 0.5;
+  const hipsSeen = seen(true, P.lHip, P.rHip, 0.5) && seen(false, P.lHip, P.rHip, 0.5);
   const up = hipsSeen ? shMid.clone().sub(hipMid) : V(0, 1, 0);
 
-  // pelvis (hips) and torso
-  const Hp = limit(hipsSeen ? quatFromFrame(hipL.clone().sub(hipR), V(0, 1, 0)) : Q(), 1.2);
-  const Tw = limit(quatFromFrame(shL.clone().sub(shR), up), 1.3);
-  const Tl = limit(Hp.clone().invert().multiply(Tw), 0.9);
+  // pelvis and torso: sideways lean and a little bend, never turned
+  const Hp = hipsSeen ? noYaw(quatFromFrame(hipL.clone().sub(hipR), V(0, 1, 0)), 0.2, 0) : Q();
+  const Tw = noYaw(quatFromFrame(shL.clone().sub(shR), up), 0.4, 0.3);
+  const Tl = Hp.clone().invert().multiply(Tw);
   const Th = half(Tl);
   b.hips = arr(Hp); b.spine = arr(Th); b.chest = arr(Th); b.upperChest = arr(Q());
-  const T = Hp.clone().multiply(Tl); // chest world rotation
+  const T = Hp.clone().multiply(Tl);
 
-  // head
-  const earL = pt(true, P.lEar, P.rEar), earR = pt(false, P.lEar, P.rEar);
-  const nose = to(W[P.nose]);
-  const earMid = earL.clone().add(earR).multiplyScalar(0.5);
-  const fwd = nose.clone().sub(earMid), across = earL.clone().sub(earR);
-  let Hw = quatFromFrame(across, V().crossVectors(fwd, across).normalize());
-  Hw.multiply(Q().setFromEuler(new THREE.Euler(-0.3, 0, 0)));
-  const Hl = limit(T.clone().invert().multiply(Hw), 1.1);
-  b.neck = arr(half(Hl)); b.head = arr(half(Hl));
+  // head: set by the controller from the face tracker (much steadier than the ears)
 
-  // arms + hands
+  // arms (3D) + hands
   for (const charLeft of [true, false]) {
     const S = charLeft ? 'left' : 'right';
-    const ok = vis(charLeft, P.lSh, P.rSh) > 0.5 && vis(charLeft, P.lEl, P.rEl) > 0.4 && vis(charLeft, P.lWr, P.rWr) > 0.4;
-    if (!ok) { clear.push(S + 'UpperArm', S + 'LowerArm', S + 'Hand'); continue; }
+    const ok = seen(charLeft, P.lSh, P.rSh, 0.5) && seen(charLeft, P.lEl, P.rEl) && seen(charLeft, P.lWr, P.rWr);
+    if (!ok) { gestures[S] = 'none'; continue; }
     const sh = pt(charLeft, P.lSh, P.rSh), el = pt(charLeft, P.lEl, P.rEl), wr = pt(charLeft, P.lWr, P.rWr);
-    const a0 = V(charLeft ? 1 : -1, 0, 0);
-    const L = hingeLimb(S + 'Arm', a0, V(0, 0, 1), el.clone().sub(sh), wr.clone().sub(el), 2.5);
+    const L = hingeLimb(S + 'Arm', V(charLeft ? 1 : -1, 0, 0), V(0, 0, 1), el.clone().sub(sh), wr.clone().sub(el), 2.5);
     b[S + 'UpperArm'] = arr(limit(T.clone().invert().multiply(L.Uw), 2.9));
     b[S + 'LowerArm'] = arr(L.Ll);
 
+    // hand: only when the hand itself is tracked; otherwise rest
     const wrImg = I[side(charLeft, P.lWr, P.rWr)];
-    let best = null, bd = 0.12;
-    for (const h of hands) {
-      const d = Math.hypot(h.image[0].x - wrImg.x, h.image[0].y - wrImg.y);
-      if (d < bd) { bd = d; best = h; }
-    }
-    if (!best) continue;
-    const H = best.world.map(to);
-    const f = H[9].clone().sub(H[0]).normalize();
-    const sRaw = H[5].clone().sub(H[17]);
-    let n, s;
-    if (charLeft) { n = V().crossVectors(f, sRaw).normalize(); s = V().crossVectors(n, f); }
-    else { n = V().crossVectors(sRaw, f).normalize(); s = V().crossVectors(f, n); }
-    const R0 = charLeft ? basis(V(1, 0, 0), V(0, 0, 1), V(0, -1, 0)) : basis(V(-1, 0, 0), V(0, 0, 1), V(0, -1, 0));
-    const Hq = Q().setFromRotationMatrix(basis(f, s, n).multiply(R0.clone().transpose()));
-    b[S + 'Hand'] = arr(limit(L.Lw.clone().invert().multiply(Hq), 1.4));
-    for (const [name, ids] of Object.entries(FINGERS)) {
-      const pts = [H[0], ...ids.map((i) => H[i])];
-      const segs = name === 'Thumb' ? SEG.Thumb : SEG.other;
-      for (let k = 0; k < 3; k++) {
-        const a = pts[k + 1].clone().sub(pts[k]), c = pts[k + 2].clone().sub(pts[k + 1]);
-        let ang = clamp(a.angleTo(c), 0, 1.6);
-        if (name !== 'Thumb' && k === 0) ang = clamp(ang - 0.15, 0, 1.6);
-        const q = name === 'Thumb' ? Q().setFromEuler(new THREE.Euler(0, (charLeft ? -1 : 1) * ang * 0.6, 0))
-          : Q().setFromEuler(new THREE.Euler(0, 0, (charLeft ? -1 : 1) * ang));
-        b[S + name + segs[k]] = arr(q);
+    let best = null, bd = 0.1;
+    for (const h of hands) { const d = Math.hypot(h.image[0].x - wrImg.x, h.image[0].y - wrImg.y); if (d < bd) { bd = d; best = h; } }
+    let g = 'nohand';
+    if (best) {
+      const H = best.world.map(to);
+      // hand orientation from the hand tracker: palm toward/away from the camera and the wrist bend.
+      // Split into "twist" (turning around the forearm) and "bend"; both limited so the hand never
+      // spins, and half of the twist goes into the forearm so the wrist doesn't look wrung.
+      const f = H[9].clone().sub(H[0]).normalize();
+      const sRaw = H[5].clone().sub(H[17]);
+      let n, s;
+      if (charLeft) { n = V().crossVectors(f, sRaw).normalize(); s = V().crossVectors(n, f); }
+      else { n = V().crossVectors(sRaw, f).normalize(); s = V().crossVectors(f, n); }
+      const R0 = charLeft ? basis(V(1, 0, 0), V(0, 0, 1), V(0, -1, 0)) : basis(V(-1, 0, 0), V(0, 0, 1), V(0, -1, 0));
+      const Hq = Q().setFromRotationMatrix(basis(f, s, n).multiply(R0.clone().transpose()));
+      const local = L.Lw.clone().invert().multiply(Hq);               // hand relative to the forearm
+      const tw = Q(local.x, 0, 0, local.w).normalize();               // twist about the forearm (local X)
+      let tAng = 2 * Math.atan2(tw.x, tw.w); tAng = Math.atan2(Math.sin(tAng), Math.cos(tAng));
+      const swing = local.clone().multiply(tw.clone().invert());
+      const lastT = this_lastTwist[S] ?? tAng;
+      if (Math.abs(tAng - lastT) > 2.4) tAng = lastT;                // ignore sudden flips (tracker mixing up front/back)
+      tAng = clamp(tAng, -1.7, 1.7); this_lastTwist[S] = tAng;
+      const half = Q().setFromAxisAngle(V(1, 0, 0), tAng / 2);
+      b[S + 'LowerArm'] = arr(L.Ll.clone().multiply(half));
+      b[S + 'Hand'] = arr(limit(swing, 0.7).multiply(half));
+      const curls = {};
+      for (const [name, ids] of Object.entries(FINGERS)) {
+        const pts = [H[0], ...ids.map((i) => H[i])];
+        curls[name] = [0, 1, 2].map((k) => clamp(pts[k + 1].clone().sub(pts[k]).angleTo(pts[k + 2].clone().sub(pts[k + 1])), 0, 1.6));
+      }
+      const sum = (nm) => curls[nm][0] + curls[nm][1] + curls[nm][2];
+      g = 'open';
+      if (sum('Index') < 0.9 && sum('Middle') > 1.8 && sum('Ring') > 1.8) g = 'point';
+      else if (sum('Index') > 1.8 && sum('Middle') > 1.8 && sum('Ring') > 1.8 && sum('Little') > 1.5) g = 'fist';
+      if (hold === S) g = 'hold';
+      const src = HAND_POSES[g] || curls;
+      for (const name of Object.keys(FINGERS)) {
+        const segs = name === 'Thumb' ? SEG.Thumb : SEG.other;
+        for (let k = 0; k < 3; k++) {
+          let a = src[name][k];
+          if (!HAND_POSES[g] && name !== 'Thumb' && k === 0) a = clamp(a - 0.15, 0, 1.6);
+          b[S + name + segs[k]] = arr(name === 'Thumb' ? Q().setFromEuler(new THREE.Euler(0, (charLeft ? -1 : 1) * a * 0.6, 0))
+            : Q().setFromEuler(new THREE.Euler(0, 0, (charLeft ? -1 : 1) * a)));
+        }
+      }
+    } else if (hold === S) {
+      g = 'hold';
+      for (const name of Object.keys(FINGERS)) {
+        const segs = name === 'Thumb' ? SEG.Thumb : SEG.other;
+        for (let k = 0; k < 3; k++) {
+          const a = HAND_POSES.hold[name][k];
+          b[S + name + segs[k]] = arr(name === 'Thumb' ? Q().setFromEuler(new THREE.Euler(0, (charLeft ? -1 : 1) * a * 0.6, 0))
+            : Q().setFromEuler(new THREE.Euler(0, 0, (charLeft ? -1 : 1) * a)));
+        }
       }
     }
+    gestures[S] = g;
   }
 
-  // legs
+  // legs (3D), only when hip, knee and ankle are all in view
   let legs = 0;
   for (const charLeft of [true, false]) {
     const S = charLeft ? 'left' : 'right';
-    const ok = hipsSeen && vis(charLeft, P.lKn, P.rKn) > 0.5 && vis(charLeft, P.lAn, P.rAn) > 0.5;
-    if (!ok) { clear.push(S + 'UpperLeg', S + 'LowerLeg', S + 'Foot'); continue; }
+    if (!(hipsSeen && seen(charLeft, P.lKn, P.rKn, 0.5) && seen(charLeft, P.lAn, P.rAn, 0.5))) continue;
     legs++;
     const hp = pt(charLeft, P.lHip, P.rHip), kn = pt(charLeft, P.lKn, P.rKn), an = pt(charLeft, P.lAn, P.rAn);
     const Lg = hingeLimb(S + 'Leg', V(0, -1, 0), V(0, 0, -1), kn.clone().sub(hp), an.clone().sub(kn), 2.4);
-    b[S + 'UpperLeg'] = arr(limit(Hp.clone().invert().multiply(Lg.Uw), 1.9));
+    b[S + 'UpperLeg'] = arr(limit(Hp.clone().invert().multiply(Lg.Uw), 1.6));
     b[S + 'LowerLeg'] = arr(Lg.Ll);
-    if (vis(charLeft, P.lToe, P.rToe) > 0.5 && vis(charLeft, P.lHeel, P.rHeel) > 0.5) {
+    if (seen(charLeft, P.lToe, P.rToe, 0.5) && seen(charLeft, P.lHeel, P.rHeel, 0.5)) {
       const heel = pt(charLeft, P.lHeel, P.rHeel), toe = pt(charLeft, P.lToe, P.rToe);
       const Fw = Q().setFromUnitVectors(V(0, -0.25, 1).normalize(), toe.clone().sub(heel).normalize());
-      b[S + 'Foot'] = arr(limit(Lg.Lw.clone().invert().multiply(Fw), 0.8));
+      b[S + 'Foot'] = arr(limit(Lg.Lw.clone().invert().multiply(Fw), 0.6));
     }
   }
 
-  // sideways stepping moves the whole character
-  const hx = (I[P.lHip].x + I[P.rHip].x) / 2;
+  // sideways stepping
+  const hx = hipsSeen ? (I[P.lHip].x + I[P.rHip].x) / 2 : (I[P.lSh].x + I[P.rSh].x) / 2;
   const off = clamp((mirror ? 0.5 - hx : hx - 0.5) * 1.2, -0.45, 0.45);
-  return { b, clear, h: [Math.round(off * 1000) / 1000, 0, 0], legs };
+  return { b, h: [Math.round(off * 1000) / 1000, 0, 0], legs, gestures, body: true };
 }
 
 // ---------- VOICE -> MOUTH (full-body mode) ----------
@@ -278,5 +317,150 @@ export class VoiceMouth {
     const L = this.level, C = this.cent;
     const r = (v) => Math.round(clamp(v, 0, 1) * 100) / 100;
     return { aa: r(L * 0.9 * (1 - Math.abs(C - 0.45))), ee: r(L * (C - 0.5) * 2.2), ih: r(L * (C - 0.4) * 1.2), ou: r(L * (0.38 - C) * 2.5), oh: r(L * (0.48 - C) * 1.6) };
+  }
+}
+
+// ---------- FRONT-VIEW BODY MODE ----------
+// The character always faces the camera. Only movements that read well from the front:
+// arms/legs swing in the screen plane, knees bend forward when crouching, hands turn the palm
+// to the camera, the body leans sideways and walks sideways. No twisting, so it stays smooth.
+const Rz = (a) => Q().setFromAxisAngle(V(0, 0, 1), a);
+const Rx = (a) => Q().setFromAxisAngle(V(1, 0, 0), a);
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const ang = (v) => Math.atan2(v.y, v.x);
+const FINGER_IDS = { Thumb: [1, 2, 3, 4], Index: [5, 6, 7, 8], Middle: [9, 10, 11, 12], Ring: [13, 14, 15, 16], Little: [17, 18, 19, 20] };
+
+export class FrontSolver {
+  constructor() { this.reset(); }
+  reset() { this.legMax = {}; this.lastU = {}; this.lastL = {}; this.phi = { left: 0, right: 0 }; }
+
+  // pose: {image:[33]} (filtered), hands: [{image:[21], world:[21]}], face: {cats, matrix} | null
+  // aspect: video width/height, hold: 'left' | 'right' | null (hand holding an item)
+  solve({ pose, hands, face, aspect, mirror, hold }) {
+    const I = pose.image;
+    const P2 = (p) => V((mirror ? 1 - p.x : p.x) * aspect, -p.y, 0);
+    const idx = (charLeft, l, r) => (charLeft !== mirror ? l : r);
+    const pt = (charLeft, l, r) => P2(I[idx(charLeft, l, r)]);
+    const vis = (charLeft, l, r) => I[idx(charLeft, l, r)].visibility ?? 1;
+    const b = {}, gestures = {};
+
+    // body scale from the torso, so moving nearer/farther doesn't look like crouching
+    const shL = pt(true, 11, 12), shR = pt(false, 11, 12), hipL = pt(true, 23, 24), hipR = pt(false, 23, 24);
+    const shMid = shL.clone().add(shR).multiplyScalar(0.5), hipMid = hipL.clone().add(hipR).multiplyScalar(0.5);
+    const hipsSeen = vis(true, 23, 24) > 0.5 && vis(false, 23, 24) > 0.5;
+    const sw = shL.distanceTo(shR);
+    const torso = hipsSeen ? shMid.distanceTo(hipMid) : sw * 1.25;
+
+    // lean: sideways only
+    const rollH = hipsSeen ? clamp(ang(hipL.clone().sub(hipR)), -0.25, 0.25) : 0;
+    const rollS = clamp(wrap(ang(shL.clone().sub(shR)) - rollH), -0.35, 0.35);
+    b.hips = arr(Rz(rollH)); b.spine = arr(Rz(rollS / 2)); b.chest = arr(Rz(rollS / 2)); b.upperChest = arr(Q());
+    const torsoRoll = rollH + rollS;
+
+    // head: nod and tilt only (always faces the camera)
+    let pitch = 0, roll;
+    if (face && face.matrix) {
+      const eu = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().fromArray(face.matrix), 'YXZ');
+      pitch = clamp(eu.x, -0.35, 0.35); roll = clamp(mirror ? -eu.z : eu.z, -0.4, 0.4);
+    } else {
+      roll = clamp(ang(pt(true, 2, 5).sub(pt(false, 2, 5))), -0.4, 0.4);
+    }
+    const headLocal = Rz(wrap(roll - torsoRoll) * 0.5).multiply(Rx(pitch * 0.5));
+    b.neck = arr(headLocal); b.head = arr(headLocal);
+
+    // arms
+    for (const charLeft of [true, false]) {
+      const S = charLeft ? 'left' : 'right';
+      const a0 = charLeft ? 0 : Math.PI;
+      const ok = vis(charLeft, 11, 12) > 0.5 && vis(charLeft, 13, 14) > 0.4 && vis(charLeft, 15, 16) > 0.4;
+      if (!ok) { gestures[S] = 'none'; continue; }
+      const sh = pt(charLeft, 11, 12), el = pt(charLeft, 13, 14), wr = pt(charLeft, 15, 16);
+      const u = el.clone().sub(sh), l = wr.clone().sub(el);
+      // a limb pointing at the camera looks very short and its angle is noise: keep the last angle
+      let Uz = u.length() > 0.3 * sw ? wrap(ang(u) - a0) : (this.lastU[S] ?? wrap(ang(u) - a0));
+      let Lz = l.length() > 0.25 * sw ? wrap(ang(l) - a0) : (this.lastL[S] ?? Uz);
+      this.lastU[S] = Uz; this.lastL[S] = Lz;
+      const rel = clamp(wrap(Lz - Uz), -2.6, 2.6); Lz = Uz + rel;
+
+      // hand that belongs to this wrist
+      const wImg = I[idx(charLeft, 15, 16)];
+      let hand = null, bd = 0.12;
+      for (const h of hands) { const d = Math.hypot(h.image[0].x - wImg.x, h.image[0].y - wImg.y); if (d < bd) { bd = d; hand = h; } }
+
+      // palm toward the camera or not (a turn around the forearm, split forearm/hand)
+      let phiT = hold === S ? -1.2 : 0, Hz = Lz, curls = null;
+      if (hand) {
+        const to3 = (p) => V(mirror ? -p.x : p.x, -p.y, -p.z);
+        const H = hand.world.map(to3);
+        const f = H[9].clone().sub(H[0]).normalize(), sRaw = H[5].clone().sub(H[17]);
+        const n = (charLeft ? V().crossVectors(f, sRaw) : V().crossVectors(sRaw, f)).normalize();
+        phiT = clamp(-n.z * 1.6, -1.5, 1.5);
+        if (hold === S) phiT = Math.min(phiT, -0.9);
+        const hd = P2(hand.image[9]).sub(P2(hand.image[0]));
+        if (hd.length() > 0.02) Hz = Lz + clamp(wrap(wrap(ang(hd) - a0) - Lz), -0.9, 0.9);
+        curls = {};
+        for (const [name, ids] of Object.entries(FINGER_IDS)) {
+          const pts = [H[0], ...ids.map((i) => H[i])];
+          curls[name] = [0, 1, 2].map((k) => clamp(pts[k + 1].clone().sub(pts[k]).angleTo(pts[k + 2].clone().sub(pts[k + 1])), 0, 1.6));
+        }
+      }
+      this.phi[S] += (phiT - this.phi[S]) * 0.35;
+      const phi = this.phi[S];
+      const Uw = Rz(Uz), Lw = Rz(Lz).multiply(Rx(phi * 0.5)), Hw = Rz(Hz).multiply(Rx(phi));
+      b[S + 'UpperArm'] = arr(Rz(wrap(Uz - torsoRoll)));
+      b[S + 'LowerArm'] = arr(Uw.clone().invert().multiply(Lw));
+      b[S + 'Hand'] = arr(Lw.clone().invert().multiply(Hw));
+
+      // fingers: clean poses for pointing and holding, otherwise follow the hand
+      let g = 'open';
+      if (curls) {
+        const sum = (nm) => curls[nm][0] + curls[nm][1] + curls[nm][2];
+        if (sum('Index') < 0.9 && sum('Middle') > 1.8 && sum('Ring') > 1.8) g = 'point';
+        else if (sum('Index') > 1.8 && sum('Middle') > 1.8 && sum('Ring') > 1.8 && sum('Little') > 1.5) g = 'fist';
+      }
+      if (hold === S) g = 'hold';
+      gestures[S] = g;
+      const POSES = {
+        point: { Thumb: [0.3, 0.5, 0.4], Index: [0, 0, 0], Middle: [1.4, 1.5, 1.0], Ring: [1.4, 1.5, 1.0], Little: [1.4, 1.5, 1.0] },
+        fist: { Thumb: [0.4, 0.7, 0.6], Index: [1.4, 1.5, 1.0], Middle: [1.4, 1.5, 1.0], Ring: [1.4, 1.5, 1.0], Little: [1.4, 1.5, 1.0] },
+        hold: { Thumb: [0.3, 0.5, 0.4], Index: [0.8, 0.9, 0.6], Middle: [0.9, 1.0, 0.6], Ring: [0.9, 1.0, 0.6], Little: [0.9, 1.0, 0.6] },
+      };
+      const src = POSES[g] || curls;
+      if (src) {
+        for (const [name] of Object.entries(FINGER_IDS)) {
+          const segs = name === 'Thumb' ? SEG.Thumb : SEG.other;
+          for (let k = 0; k < 3; k++) {
+            let a = src[name][k];
+            if (!POSES[g] && name !== 'Thumb' && k === 0) a = clamp(a - 0.15, 0, 1.6);
+            const q = name === 'Thumb' ? Q().setFromEuler(new THREE.Euler(0, (charLeft ? -1 : 1) * a * 0.6, 0))
+              : Q().setFromEuler(new THREE.Euler(0, 0, (charLeft ? -1 : 1) * a));
+            b[S + name + segs[k]] = arr(q);
+          }
+        }
+      }
+    }
+
+    // legs: sideways swing + knees bending forward when crouching (from how short the leg looks)
+    let legs = 0;
+    for (const charLeft of [true, false]) {
+      const S = charLeft ? 'left' : 'right';
+      if (!(hipsSeen && vis(charLeft, 25, 26) > 0.5 && vis(charLeft, 27, 28) > 0.5)) continue;
+      legs++;
+      const hp = pt(charLeft, 23, 24), an = pt(charLeft, 27, 28);
+      const leg = an.clone().sub(hp);
+      const ratio = leg.length() / torso;
+      this.legMax[S] = Math.max((this.legMax[S] || ratio) * 0.9995, ratio);
+      const c = clamp(ratio / this.legMax[S], 0.35, 1);
+      const alpha = c > 0.97 ? 0 : Math.acos(c);
+      const spread = clamp(wrap(ang(leg) + Math.PI / 2), -0.6, 0.6);
+      const ULw = Rz(spread).multiply(Rx(-alpha));
+      b[S + 'UpperLeg'] = arr(Rz(-rollH).multiply(ULw));
+      b[S + 'LowerLeg'] = arr(Rx(Math.min(2 * alpha, 2.3)));
+      b[S + 'Foot'] = arr(Rx(-alpha).multiply(Rz(-spread)));
+    }
+
+    // walking sideways: move across the rug
+    const off = clamp(((hipsSeen ? hipMid.x : shMid.x) - aspect / 2) / torso * 0.25, -0.6, 0.6);
+    return { b, h: [Math.round(off * 1000) / 1000, 0, 0], legs, gestures };
   }
 }

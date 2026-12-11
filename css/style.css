@@ -49,3 +49,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Baloo 2", 
 .big-btn small { font-weight: 600; font-size: 15px; color: #8a7aa8; }
 .big-btn.tv { border: 4px solid #8fd3ff; }
 .big-btn.phone { border: 4px solid #ffb3c7; }
+
+.sound { margin-top: 8px; font-size: 14px; font-weight: 800; color: #ff8a1f; }
+.card svg { width: 100%; height: auto; display: block; }
+.big-btn.solo { border: 4px solid #ffd23f; }

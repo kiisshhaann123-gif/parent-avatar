@@ -1,7 +1,10 @@
 // Controller (phone / iPad / laptop): camera tracking -> motion data -> Stage.
 import { FilesetResolver, FaceLandmarker, PoseLandmarker, HandLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
-import { joinStage } from './link.js?v=6';
-import { solveFace, solveBody, VoiceMouth, PointFilter } from './solver.js?v=6';
+import * as THREE from 'three';
+import { joinStage } from './link.js?v=14';
+import { solveFace, solveBody, VoiceMouth, PointFilter } from './solver.js?v=14';
+import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=14';
+import { ART } from './art.js?v=14';
 
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d');
@@ -10,7 +13,12 @@ let conn = null, mode = 'face', mirror = true, running = false;
 let face = null, pose = null, hand = null, voice = null, stream = null;
 let lastSend = 0, frameN = 0, lastHands = [];
 // smoothing filters (One Euro) for the tracked points
-const fWorld = new PointFilter(1.2, 1.5), fImg = new PointFilter(1.2, 3), fHands = [new PointFilter(1.5, 3), new PointFilter(1.5, 3)];
+// stronger smoothing on the body (low cut-off when still, opens up for fast moves)
+const fWorld = new PointFilter(1.0, 6.0), fImg = new PointFilter(1.2, 6.0), fHands = [new PointFilter(1.2, 6.0), new PointFilter(1.2, 6.0)]; // calm when still, lets a 2-3 Hz wave through
+const fHandsImg = [new PointFilter(1.2, 6), new PointFilter(1.2, 6)];
+let hold = null, shown = null; // which character hand holds the item; the word on screen
+let lastGestures = {}, lastFace = null;
+const fHead = new PointFilter(0.6, 0.4); // steadies the head nod/tilt
 let accurate = true;
 let baseline = null, calib = null; // relaxed-face values for this parent (glasses etc.)
 try { baseline = JSON.parse(localStorage.getItem('tw_face_baseline') || 'null'); } catch (e) {}
@@ -22,10 +30,11 @@ function setMode(m) {
   document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === m));
   $('hint').textContent = m === 'face'
     ? 'Hold the camera close to your face. Your expressions, eyes and mouth move the character.'
-    : 'Stand back so the camera sees you from head to hips (or knees). Your arms, hands and head move the character. Talk and the mouth moves.';
+    : 'Stand back so the camera sees you from head to feet. Dai always faces the screen: arms, hands, fingers, leaning, crouching and stepping sideways follow you, and your face and voice move his face. Pick a picture below and Dai holds it up.';
   $('calib').classList.toggle('hide', m !== 'face');
   $('accwrap').classList.toggle('hide', m !== 'body');
-  fWorld.reset(); fImg.reset(); fHands.forEach((f) => f.reset());
+  $('items').classList.toggle('hide', m !== 'body');
+  fWorld.reset(); fImg.reset(); fHands.forEach((f) => f.reset()); fHandsImg.forEach((f) => f.reset());
   send({ t: 'mode', mode: m });
   // the camera and microphone stay on: switching mode only changes what is tracked
 }
@@ -66,7 +75,11 @@ $('start').onclick = async () => {
   catch (e) { console.error(e); $('start').disabled = false; $('start').textContent = 'Start camera'; $('loadmsg').textContent = 'Camera problem: ' + (e.name || '') + ' ' + (e.message || ''); }
 };
 
-function send(obj) { if (conn && conn.open) { try { conn.send(obj); } catch (e) {} } }
+const SOLO = document.body.dataset.solo === '1';
+function send(obj) {
+  if (SOLO) { if (window.__stageHandle) window.__stageHandle(obj); return; } // same device: straight to the character
+  if (conn && conn.open) { try { conn.send(obj); } catch (e) {} }
+}
 
 // ---------- tracking models ----------
 async function make(Task, file, extra) {
@@ -146,23 +159,86 @@ function loop() {
     if (!pose) return;
     const r = pose.detectForVideo(video, now);
     const ts = now / 1000;
-    if (accurate || frameN % 2 === 0) { // fast mode: hands every other frame to save battery
-      const hr = hand.detectForVideo(video, now);
-      lastHands = (hr.landmarks || []).map((img, i) => ({ image: img, world: hr.worldLandmarks[i] }));
-      // keep each hand's filter attached to the same hand (sorted left-to-right in the image)
-      lastHands.sort((a, b) => a.image[0].x - b.image[0].x);
-      lastHands = lastHands.map((h, i) => ({ image: h.image, world: fHands[i].run(h.world, ts) }));
+    const hr = hand.detectForVideo(video, now);
+    let hs = (hr.landmarks || []).map((img, i) => ({ image: img, world: hr.worldLandmarks[i] }));
+    hs.sort((a, b) => a.image[0].x - b.image[0].x); // keep each filter on the same hand
+    lastHands = hs.map((h, i) => ({ image: fHandsImg[i].run(h.image, ts), world: fHands[i].run(h.world, ts) }));
+    // face expressions too (every other frame is plenty when standing back)
+    if (frameN % 2 === 0) {
+      const fr = face.detectForVideo(video, now);
+      lastFace = fr.faceBlendshapes && fr.faceBlendshapes.length
+        ? { cats: fr.faceBlendshapes[0].categories, matrix: fr.facialTransformationMatrixes && fr.facialTransformationMatrixes[0] ? fr.facialTransformationMatrixes[0].data : null } : null;
     }
+    let e = {}, l = null;
+    if (lastFace) { const fs = solveFace(lastFace.cats, null, mirror, baseline); e = fs.e; l = fs.l; }
+    if (voice) { const v = voice.read(); for (const k of ['aa', 'ih', 'ou', 'ee', 'oh']) e[k] = Math.max(e[k] || 0, v[k] || 0); }
     if (r.landmarks && r.landmarks.length) {
       const img = fImg.run(r.landmarks[0], ts), world = fWorld.run(r.worldLandmarks[0], ts);
-      const s = solveBody({ image: img, world }, lastHands, mirror);
-      msg = { t: 'm', b: s.b, h: s.h, e: voice ? voice.read() : {} };
+      const s = solveBody({ image: img, world }, lastHands, mirror, hold);
+      lastGestures = s.gestures;
+      // head: nod and tilt from the face tracker, filtered; no face -> head stays at rest
+      if (lastFace && lastFace.matrix) {
+        const eu = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().fromArray(lastFace.matrix), 'YXZ');
+        const [hp] = fHead.run([{ x: eu.x, y: mirror ? -eu.z : eu.z, z: 0 }], ts);
+        const pitch = Math.max(-0.35, Math.min(0.35, hp.x)) * 0.5, roll = Math.max(-0.35, Math.min(0.35, hp.y)) * 0.5;
+        const hq = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, roll)).toArray().map((n) => Math.round(n * 1000) / 1000);
+        s.b.neck = hq; s.b.head = hq;
+      }
+      const touch = findTouch(img, lastHands, video.videoWidth / video.videoHeight);
+      msg = { t: 'm', b: s.b, h: s.h, e, l, touch };
       dots(r.landmarks[0], '#4aa8ff', 5);
       lastHands.forEach((h) => dots(h.image, '#2bb673', 3));
-      $('track').textContent = 'Body found ✓' + (s.legs === 2 ? ' · legs ✓' : ' · step back to show your legs');
+      const gs = touch ? ` · touching ${touch.part} 👉` : Object.values(s.gestures).includes('point') ? ' · pointing 👉' : '';
+      const arms = ['left', 'right'].map((k) => (s.gestures[k] && s.gestures[k] !== 'none' ? '✓' : '✗'));
+      $('track').textContent = !s.body ? 'Step back so the camera sees your shoulders…'
+        : `Body ✓ · arms ${arms[0]}${arms[1]} · hands ${lastHands.length}` + (s.legs === 2 ? ' · legs ✓' : ' · legs ✗') + gs;
     } else $('track').textContent = 'Step back so the camera can see you…';
   }
   if (msg && now - lastSend > 30) { msg.ts = now; send(msg); lastSend = now; }
+}
+
+// ---------- touching the face: which part is the index fingertip on? ----------
+// Measured in the camera picture against the parent's own nose, mouth, eyes and ears.
+// The stage then guides Dai's finger onto HIS nose/mouth/eye/ear (his arms and head are a
+// different shape, so copying the arm angles alone would miss).
+let touchCand = null, touchFrames = 0;
+function findTouch(I, hands, aspect) {
+  const P = (i) => ({ x: I[i].x * aspect, y: I[i].y });
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const unit = dist(P(11), P(12)) / 5 || 1e-3; // shoulder width / 5 ≈ the distance between the eyes
+  const mid = (i, j) => ({ x: (P(i).x + P(j).x) / 2, y: (P(i).y + P(j).y) / 2 });
+  const flip = (l, r) => (mirror ? r : l); // parent's left part -> character side
+  const parts = { nose: P(0), mouth: mid(9, 10), [flip('leftEye', 'rightEye')]: P(2), [flip('rightEye', 'leftEye')]: P(5),
+    [flip('leftEar', 'rightEar')]: P(7), [flip('rightEar', 'leftEar')]: P(8) };
+  let best = null;
+  for (const parentLeft of [true, false]) {
+    const hand = parentLeft !== mirror ? 'left' : 'right';
+    const wr = P(parentLeft ? 15 : 16);
+    let tip = null, extended = true;
+    for (const h of hands) {
+      const w0 = { x: h.image[0].x * aspect, y: h.image[0].y };
+      if (dist(w0, wr) < unit * 1.5) {
+        tip = { x: h.image[8].x * aspect, y: h.image[8].y };
+        // the index finger must be out (a touch, not a fist or a wave)
+        const W = h.world, seg = (i, j) => ({ x: W[j].x - W[i].x, y: W[j].y - W[i].y, z: W[j].z - W[i].z });
+        const angle = (u, v) => Math.acos(Math.max(-1, Math.min(1, (u.x * v.x + u.y * v.y + u.z * v.z) / (Math.hypot(u.x, u.y, u.z) * Math.hypot(v.x, v.y, v.z) || 1))));
+        extended = angle(seg(5, 6), seg(6, 7)) + angle(seg(6, 7), seg(7, 8)) < 1.0;
+      }
+    }
+    if (!tip) { const k = P(parentLeft ? 19 : 20); tip = { x: wr.x + (k.x - wr.x) * 1.6, y: wr.y + (k.y - wr.y) * 1.6 }; }
+    if (!extended) continue;
+    for (const [part, q] of Object.entries(parts)) {
+      let d = dist(tip, q) / unit;
+      if (touchCand && touchCand.part === part && touchCand.hand === hand) d *= 0.75; // stay on the same part
+      if (d < 1.0 && (!best || d < best.d)) best = { part, hand, d };
+    }
+  }
+  // must stay on the same part for ~0.15 s before Dai reacts (no flicker when a hand passes the face)
+  if (!best) { touchCand = null; touchFrames = 0; return null; }
+  if (touchCand && touchCand.part === best.part && touchCand.hand === best.hand) touchFrames++; else { touchCand = best; touchFrames = 0; }
+  if (touchFrames < 5) return null;
+  const w = Math.round(Math.min(1, Math.max(0, (1.0 - best.d) / 0.45)) * 100) / 100;
+  return { part: best.part, hand: best.hand, w };
 }
 
 function dots(pts, color, r) {
@@ -170,6 +246,44 @@ function dots(pts, color, r) {
   ctx2d.fillStyle = color;
   for (const p of pts) { ctx2d.beginPath(); ctx2d.arc(p.x * overlay.width, p.y * overlay.height, r, 0, 6.3); ctx2d.fill(); }
 }
+
+// ---------- pictures to show (FUN LINGO words) ----------
+const langSel = { learn: 'en', home: 'ne' };
+try { Object.assign(langSel, JSON.parse(localStorage.getItem('tw_langs') || '{}')); } catch (e) {}
+async function buildItems() {
+  await loadWords();
+  for (const k of ['learn', 'home']) {
+    const sel = $(k + 'Lang');
+    sel.innerHTML = LANGS.map(([c, n]) => `<option value="${c}">${n}</option>`).join('') + (k === 'home' ? '<option value="">(none)</option>' : '');
+    sel.value = langSel[k];
+    sel.onchange = () => { langSel[k] = sel.value; try { localStorage.setItem('tw_langs', JSON.stringify(langSel)); } catch (e) {} drawGrid(); };
+  }
+  $('tabs').innerHTML = Object.keys(TOPICS).map((t, i) => `<button class="tab${i ? '' : ' active'}" data-topic="${t}">${t}</button>`).join('');
+  $('tabs').querySelectorAll('.tab').forEach((b) => (b.onclick = () => {
+    $('tabs').querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === b)); topic = b.dataset.topic; drawGrid();
+  }));
+  drawGrid();
+}
+let topic = Object.keys(TOPICS)[0];
+function drawGrid() {
+  $('grid').innerHTML = TOPICS[topic].map((w) => `<button class="pic${shown === w ? ' on' : ''}" data-w="${w}">${ART[w] || ''}<span>${label(w, langSel.learn)}</span></button>`).join('');
+  $('grid').querySelectorAll('.pic').forEach((b) => (b.onclick = () => showWord(b.dataset.w)));
+}
+// which hand takes the item: the one already raised higher, else the character's right
+function pickHand() {
+  return lastGestures.left === 'none' ? 'right' : lastGestures.right === 'none' ? 'left' : 'right';
+}
+function showWord(w) {
+  if (shown === w) { putAway(); return; }
+  shown = w;
+  hold = HOLDABLE.has(w) ? ($('handSel').value === 'auto' ? pickHand() : $('handSel').value) : null;
+  send({ t: 'item', word: w, hand: hold, learn: langSel.learn, home: langSel.home });
+  drawGrid();
+}
+function putAway() { shown = null; hold = null; send({ t: 'itemOff' }); drawGrid(); }
+$('putAway').onclick = putAway;
+$('sayAgain').onclick = () => { if (shown) send({ t: 'say', word: shown, learn: langSel.learn, home: langSel.home }); };
+buildItems();
 
 setMode('face');
 if (!window.isSecureContext) setStatus('The camera needs a secure (https) page. Open this from the online link.');

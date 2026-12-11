@@ -2,9 +2,13 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { openStage } from './link.js?v=6';
+import { openStage } from './link.js?v=14';
+import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=14';
+import { ART, sticker } from './art.js?v=14';
+loadWords();
 
 const $ = (id) => document.getElementById(id);
+const SOLO = document.body.dataset.solo === '1'; // all-in-one page: tracking + character on one device
 const AVATAR = new URLSearchParams(location.search).get('avatar') || 'assets/dai.vrm';
 
 // ---------- scene ----------
@@ -97,7 +101,7 @@ function idle(t, dt) {
   out.bones.leftUpperArm.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.sin(t * 1.6) * 0.03)));
   out.bones.rightUpperArm.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -Math.sin(t * 1.6) * 0.03)));
   blinkT -= dt;
-  if (blinkT < 0) { blinkV = 1; blinkT = 2 + Math.random() * 3.5; }
+  if (blinkT < 0) { blinkV = 1; blinkT = 3 + Math.random(); } // every 3-4 s
   blinkV = Math.max(0, blinkV - dt * 7);
   out.expr.blink = blinkV > 0.5 ? 1 : blinkV * 2;
   wanderT -= dt;
@@ -129,7 +133,7 @@ function setFrame(f) { if (FRAMES[f]) frame = f; }
 
 // ---------- link to controller ----------
 let conn = null;
-openStage({
+if (!SOLO) openStage({
   onCode: (code) => { $('code').textContent = code; $('join').classList.remove('hide'); },
   onConnect: (how) => { conn = how; $('status').textContent = 'Controller connected' + (how === 'relay' ? ' (relay)' : ''); $('status').className = 'status on'; $('join').classList.add('small'); },
   onClose: () => { conn = null; $('status').textContent = 'Waiting for controller'; $('status').className = 'status'; $('join').classList.remove('small'); },
@@ -151,16 +155,18 @@ function handle(d) {
   } else if (d.t === 'mode') {
     setFrame(d.mode === 'face' ? 'face' : 'body');
     buf.length = 0; clockOffset = null;
-    target.bones = {}; target.expr = {}; target.look = null; target.hips = [0, 0, 0]; // new mode: start clean
-  } else if (d.t === 'card' && window.showCard) {
-    window.showCard(d);
-  } else if (d.t === 'hideCard' && window.hideCard) {
-    window.hideCard();
+    target.bones = {}; target.expr = {}; target.look = null; target.hips = [0, 0, 0]; target.touch = null; // new mode: start clean
+  } else if (d.t === 'item') {
+    showItem(d);
+  } else if (d.t === 'itemOff') {
+    hideItem();
+  } else if (d.t === 'say') {
+    sayWord(d.word, d.learn, d.home);
   }
 }
 
 // ---------- jitter buffer: play frames 120 ms behind, interpolated ----------
-const buf = []; let clockOffset = null; const DELAY = 120;
+const buf = []; let clockOffset = null; const DELAY = SOLO ? 40 : 120; // no network in all-in-one mode
 const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
 function sampleBuffer() {
   if (!buf.length) return;
@@ -182,6 +188,7 @@ function sampleBuffer() {
   const lerp3 = (x, y) => x.map((v, j) => v * (1 - a) + (y[j] ?? v) * a);
   target.look = B.l ? (A.l ? lerp3(A.l, B.l) : B.l) : null;
   target.hips = B.h ? (A.h ? lerp3(A.h, B.h) : B.h) : [0, 0, 0];
+  target.touch = B.touch || null;
 }
 
 // ---------- feet on the floor ----------
@@ -192,6 +199,231 @@ function footY() {
   const h = vrm.humanoid;
   return Math.min(h.getRawBoneNode('leftFoot').getWorldPosition(tmpV).y, h.getRawBoneNode('rightFoot').getWorldPosition(tmpV).y);
 }
+
+// ---------- pictures: card beside Dai + the item in his hand ----------
+let prop = null, propHand = null, propPop = 0;
+const texCache = {};
+function stickerTexture(word) {
+  if (texCache[word]) return texCache[word];
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const img = new Image();
+  img.onload = () => { c.getContext('2d').drawImage(img, 0, 0, 512, 512); tex.needsUpdate = true; };
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sticker(word));
+  return (texCache[word] = tex);
+}
+function showItem(d) {
+  const card = $('card');
+  const home = d.home && d.home !== d.learn ? `<div class="sub">${label(d.word, d.home)}</div>` : '';
+  card.innerHTML = `${ART[d.word] || ''}<div class="word">${label(d.word, d.learn)}</div>${home}`;
+  card.classList.remove('hide'); card.style.animation = 'none'; void card.offsetWidth; card.style.animation = '';
+  if (prop) { scene.remove(prop); prop = null; }
+  propHand = d.hand && HOLDABLE.has(d.word) ? d.hand : null;
+  if (propHand) {
+    prop = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: stickerTexture(d.word), transparent: true, alphaTest: 0.05, depthTest: false }));
+    prop.renderOrder = 10; propPop = 0; scene.add(prop);
+  }
+  sayWord(d.word, d.learn, d.home);
+}
+function hideItem() {
+  $('card').classList.add('hide');
+  if (prop) { scene.remove(prop); prop = null; }
+}
+const voicePlayer = new Audio();
+function sayWord(w, learn) {
+  if (!soundOn) return;
+  voicePlayer.src = audioUrl(w, learn);
+  voicePlayer.play().catch(() => {});
+}
+// TVs and browsers only allow sound after one tap/click on the page
+let soundOn = false;
+const unlock = () => { soundOn = true; voicePlayer.play().catch(() => {}); $('sound').classList.add('hide'); };
+addEventListener('pointerdown', unlock, { once: true });
+addEventListener('keydown', unlock, { once: true });
+const pv = new THREE.Vector3(), pv2 = new THREE.Vector3();
+function placeProp(dt) {
+  if (!prop || !vrm) return;
+  const h = vrm.humanoid;
+  const hand = h.getRawBoneNode(propHand + 'Hand'), mid = h.getRawBoneNode(propHand + 'MiddleProximal');
+  hand.getWorldPosition(pv); (mid || hand).getWorldPosition(pv2);
+  pv.lerp(pv2, 1.4); // a little past the knuckles: in the fingers
+  pv.z += 0.03;      // in front of the hand
+  propPop = Math.min(1, propPop + dt * 4);
+  const sc = 0.17 * (propPop < 1 ? 1 - Math.pow(1 - propPop, 3) * (1 - Math.sin(propPop * 9) * 0.2) : 1);
+  prop.position.copy(pv); prop.scale.setScalar(sc);
+  prop.quaternion.copy(camera.quaternion); // always faces the children
+}
+
+// ---------- touch assist: guide Dai's fingertip onto his own nose / mouth / eyes / ears ----------
+// Points on Dai's face (from the model, in metres); a little in front of the surface.
+const FACE_PTS = {
+  nose: [0, 0.694, 0.205], mouth: [0, 0.645, 0.172], leftEye: [0.0575, 0.744, 0.142], rightEye: [-0.0575, 0.744, 0.142],
+  leftEar: [0.188, 0.739, -0.025], rightEar: [-0.188, 0.739, -0.025],
+};
+let touchRig = null, touchW = 0, touchPart = null, touchHand = null, touchGap = 0;
+const V3 = (a) => new THREE.Vector3(...a);
+function initTouch() {
+  const h = vrm.humanoid; vrm.scene.updateMatrixWorld(true);
+  const wp = (n, raw) => (raw ? h.getRawBoneNode(n) : h.getNormalizedBoneNode(n)).getWorldPosition(new THREE.Vector3());
+  const head = wp('head');
+  const off = {}; for (const k in FACE_PTS) off[k] = V3(FACE_PTS[k]).sub(head);
+  const arm = {};
+  for (const S of ['left', 'right']) {
+    const sh = wp(S + 'UpperArm'), el = wp(S + 'LowerArm');
+    const d2 = wp(S + 'IndexDistal', true), d1 = wp(S + 'IndexIntermediate', true);
+    const tip = d2.clone().add(d2.clone().sub(d1)); // end of the index finger
+    arm[S] = { a: sh.distanceTo(el), b: el.distanceTo(tip) };
+  }
+  touchRig = { off, arm };
+}
+const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const axisQ = (x, y, z, a) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z), a);
+function applyTouch(dt) {
+  const T = target.touch;
+  // switch to a new part only once the previous touch has faded out
+  if (T && T.w > 0 && (touchW < 0.05 || (T.part === touchPart && T.hand === touchHand))) { touchPart = T.part; touchHand = T.hand; }
+  const want = T && T.part === touchPart && T.hand === touchHand ? T.w : 0;
+  touchW += (want - touchW) * (1 - Math.exp(-dt * 8));
+  if (touchW < 0.01 || !touchPart) return [];
+  if (!touchRig) initTouch();
+  const h = vrm.humanoid, S = touchHand, sgn = S === 'left' ? 1 : -1, w = touchW;
+  const head = h.getNormalizedBoneNode('head'), shoulder = h.getNormalizedBoneNode(S + 'Shoulder');
+  const up = h.getNormalizedBoneNode(S + 'UpperArm'), lo = h.getNormalizedBoneNode(S + 'LowerArm'), hand = h.getNormalizedBoneNode(S + 'Hand');
+  // the touch is drawn on top of the tracked pose for this frame only; saved values are put back after drawing
+  const saved = [head, shoulder, up, lo, hand].filter(Boolean).map((nd) => [nd, nd.quaternion.clone()]);
+  for (const f of ['Index', 'Middle', 'Ring', 'Little']) for (const sg of ['Proximal', 'Intermediate', 'Distal']) {
+    const nd = h.getNormalizedBoneNode(S + f + sg); if (nd) saved.push([nd, nd.quaternion.clone()]);
+  }
+  // help him reach (his arms are short for his big head): lean the head into the finger, bring the shoulder forward
+  const front = !touchPart.endsWith('Ear');
+  if (front) head.quaternion.multiply(axisQ(1, 0, 0, w * 0.12));
+  else head.quaternion.multiply(axisQ(0, 0, 1, (touchPart.startsWith(S) ? -1 : 1) * sgn * w * 0.08));
+  if (shoulder) shoulder.quaternion.multiply(axisQ(0, 1, 0, -sgn * w * 0.35)).multiply(axisQ(0, 0, 1, sgn * w * 0.2));
+  // full pointing finger first (it changes where the fingertip is)
+  const fingerQ = [];
+  for (const [f, segs] of [['Index', [0, 0, 0]], ['Middle', [1.4, 1.5, 1]], ['Ring', [1.4, 1.5, 1]], ['Little', [1.4, 1.5, 1]]]) {
+    ['Proximal', 'Intermediate', 'Distal'].forEach((sg, k) => {
+      const nd = h.getNormalizedBoneNode(S + f + sg); if (nd) { const q = axisQ(0, 0, 1, -sgn * segs[k]); fingerQ.push([nd, q]); nd.quaternion.copy(q); }
+    });
+  }
+  const base = [up, lo, hand].map((nd) => nd.quaternion.clone());
+  vrm.scene.updateMatrixWorld(true);
+  const tgt = head.localToWorld(touchRig.off[touchPart].clone());
+  const { a, b } = touchRig.arm[S];
+  const d2n = h.getNormalizedBoneNode(S + 'IndexDistal'), d1n = h.getNormalizedBoneNode(S + 'IndexIntermediate');
+  const tipNow = () => { vrm.scene.updateMatrixWorld(true); const p2 = d2n.getWorldPosition(new THREE.Vector3()), p1 = d1n.getWorldPosition(new THREE.Vector3()); return p2.clone().add(p2.sub(p1)); };
+  const a0 = new THREE.Vector3(sgn, 0, 0), n0 = new THREE.Vector3().crossVectors(a0, new THREE.Vector3(0, 0, 1)).normalize();
+  const R0 = new THREE.Matrix4().makeBasis(a0, n0, new THREE.Vector3().crossVectors(a0, n0)).transpose();
+  const solveArm = (aim) => {
+    const Sp = up.getWorldPosition(new THREE.Vector3());
+    const d = aim.clone().sub(Sp); const dist = Math.min(Math.max(d.length(), 1e-3), (a + b) * 0.999); const dn = d.normalize();
+    const pole = new THREE.Vector3(sgn * 0.7, -0.6, 0.3).normalize(); // elbow: down, out, a bit forward
+    const pp = pole.sub(dn.clone().multiplyScalar(pole.dot(dn))).normalize();
+    const cosA = Math.min(1, Math.max(-1, (a * a + dist * dist - b * b) / (2 * a * dist))), sinA = Math.sqrt(1 - cosA * cosA);
+    const E = Sp.clone().add(dn.clone().multiplyScalar(a * cosA)).add(pp.clone().multiplyScalar(a * sinA));
+    const tip = Sp.clone().add(dn.clone().multiplyScalar(dist));
+    const aU = E.clone().sub(Sp).normalize(), aL = tip.clone().sub(E).normalize();
+    let n = new THREE.Vector3().crossVectors(aU, aL);
+    if (n.lengthSq() < 1e-8) n = new THREE.Vector3().crossVectors(aU, pp); n.normalize();
+    const M = new THREE.Matrix4().makeBasis(aU, n, new THREE.Vector3().crossVectors(aU, n));
+    const Uw = new THREE.Quaternion().setFromRotationMatrix(M.multiply(R0));
+    const bend = Math.acos(Math.min(1, Math.max(-1, aU.dot(aL))));
+    let Ll = new THREE.Quaternion().setFromAxisAngle(n0, bend);
+    if (a0.clone().applyQuaternion(Ll).z < 0) Ll = new THREE.Quaternion().setFromAxisAngle(n0, -bend);
+    up.parent.getWorldQuaternion(_q);
+    up.quaternion.copy(_q.invert().multiply(Uw)); lo.quaternion.copy(Ll); hand.quaternion.identity();
+  };
+  // aim, look where the fingertip really landed, correct the aim, repeat (the hand isn't perfectly in line with the arm)
+  const aim = tgt.clone();
+  for (let it = 0; it < 4; it++) { solveArm(aim); aim.add(tgt.clone().sub(tipNow())); }
+  solveArm(aim);
+  touchGap = tipNow().distanceTo(tgt);
+  // blend from the tracked pose by the touch strength
+  const full = [up, lo, hand].map((nd) => nd.quaternion.clone());
+  [up, lo, hand].forEach((nd, i) => nd.quaternion.copy(base[i]).slerp(full[i], w));
+  for (const [nd, q] of fingerQ) nd.quaternion.copy(q); // (finger values are blended below)
+  for (const [nd, q0] of saved) if (fingerQ.some(([n2]) => n2 === nd)) nd.quaternion.copy(q0).slerp(fingerQ.find(([n2]) => n2 === nd)[1], w);
+  return saved;
+}
+// ---------- keep hands and elbows out of the head and body ----------
+// Dai is shaped differently from a person (big head, round body), so copied arm angles can push a
+// hand into him. Simple egg shapes around his head and chest push the elbow and wrist back out.
+let guardRig = null;
+function initGuard() {
+  const h = vrm.humanoid; vrm.scene.updateMatrixWorld(true);
+  const wp = (n) => h.getNormalizedBoneNode(n).getWorldPosition(new THREE.Vector3());
+  const chestBone = h.getNormalizedBoneNode('chest') ? 'chest' : 'spine';
+  guardRig = {
+    shapes: [
+      { bone: 'head', c: new THREE.Vector3(0, 0.76, 0).sub(wp('head')), r: new THREE.Vector3(0.20, 0.22, 0.21) },
+      { bone: chestBone, c: new THREE.Vector3(0, 0.45, 0.005).sub(wp(chestBone)), r: new THREE.Vector3(0.10, 0.13, 0.10) },
+    ],
+    arm: Object.fromEntries(['left', 'right'].map((S) => [S, { a: wp(S + 'UpperArm').distanceTo(wp(S + 'LowerArm')), b: wp(S + 'LowerArm').distanceTo(wp(S + 'Hand')) }])),
+  };
+}
+// returns the point moved to the outside of the shapes it is in (or null if it is outside all of them)
+function pushOut(p, skipHead) {
+  let moved = null;
+  for (const sh of guardRig.shapes) {
+    if (skipHead && sh.bone === 'head') continue;
+    const node = vrm.humanoid.getNormalizedBoneNode(sh.bone);
+    const l = node.worldToLocal((moved || p).clone()).sub(sh.c);
+    const k = (l.x / sh.r.x) ** 2 + (l.y / sh.r.y) ** 2 + (l.z / sh.r.z) ** 2;
+    if (k >= 1) continue;
+    if (l.lengthSq() < 1e-8) l.set(0, 0, 1);
+    l.multiplyScalar(1 / Math.sqrt(Math.max(k, 1e-6)));
+    moved = node.localToWorld(l.add(sh.c));
+  }
+  return moved;
+}
+function guardArms(touchingHand) {
+  if (!guardRig) initGuard();
+  const h = vrm.humanoid, saved = [];
+  for (const S of ['left', 'right']) {
+    const sgn = S === 'left' ? 1 : -1;
+    const up = h.getNormalizedBoneNode(S + 'UpperArm'), lo = h.getNormalizedBoneNode(S + 'LowerArm'), hand = h.getNormalizedBoneNode(S + 'Hand');
+    const skipHead = touchingHand === S; // the touching hand is placed on the face on purpose
+    vrm.scene.updateMatrixWorld(true);
+    const Sp = up.getWorldPosition(new THREE.Vector3());
+    let E = lo.getWorldPosition(new THREE.Vector3());
+    const E2 = pushOut(E, false);
+    if (E2) { // swing the upper arm so the elbow comes out
+      saved.push([up, up.quaternion.clone()], [lo, lo.quaternion.clone()]);
+      const dq = new THREE.Quaternion().setFromUnitVectors(E.clone().sub(Sp).normalize(), E2.clone().sub(Sp).normalize());
+      const Uw = up.getWorldQuaternion(new THREE.Quaternion()).premultiply(dq);
+      up.quaternion.copy(up.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(Uw));
+      vrm.scene.updateMatrixWorld(true); E = lo.getWorldPosition(new THREE.Vector3());
+    }
+    const W = hand.getWorldPosition(new THREE.Vector3());
+    const W2 = pushOut(W, skipHead);
+    if (!W2) continue;
+    if (!E2) saved.push([up, up.quaternion.clone()], [lo, lo.quaternion.clone()]);
+    // two-bone reach for the pushed-out wrist, keeping the elbow on the side it already was
+    const { a, b } = guardRig.arm[S];
+    const d = W2.clone().sub(Sp); const dist = Math.min(Math.max(d.length(), 1e-3), (a + b) * 0.999); const dn = d.normalize();
+    let pp = E.clone().sub(Sp); pp.sub(dn.clone().multiplyScalar(pp.dot(dn)));
+    if (pp.lengthSq() < 1e-8) pp.set(sgn * 0.7, -0.6, 0.3); pp.normalize();
+    const cosA = Math.min(1, Math.max(-1, (a * a + dist * dist - b * b) / (2 * a * dist))), sinA = Math.sqrt(1 - cosA * cosA);
+    const En = Sp.clone().add(dn.clone().multiplyScalar(a * cosA)).add(pp.multiplyScalar(a * sinA));
+    const aU = En.clone().sub(Sp).normalize(), aL = Sp.clone().add(dn.clone().multiplyScalar(dist)).sub(En).normalize();
+    const a0 = new THREE.Vector3(sgn, 0, 0), n0 = new THREE.Vector3().crossVectors(a0, new THREE.Vector3(0, 0, 1)).normalize();
+    let n = new THREE.Vector3().crossVectors(aU, aL); if (n.lengthSq() < 1e-8) n = n0.clone(); n.normalize();
+    const M = new THREE.Matrix4().makeBasis(aU, n, new THREE.Vector3().crossVectors(aU, n));
+    const R0 = new THREE.Matrix4().makeBasis(a0, n0, new THREE.Vector3().crossVectors(a0, n0)).transpose();
+    const Uw = new THREE.Quaternion().setFromRotationMatrix(M.multiply(R0));
+    const bend = Math.acos(Math.min(1, Math.max(-1, aU.dot(aL))));
+    let Ll = new THREE.Quaternion().setFromAxisAngle(n0, bend);
+    if (a0.clone().applyQuaternion(Ll).z < 0) Ll = new THREE.Quaternion().setFromAxisAngle(n0, -bend);
+    up.quaternion.copy(up.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(Uw));
+    lo.quaternion.copy(Ll);
+  }
+  return saved;
+}
+window.__guardTest = () => { vrm.scene.updateMatrixWorld(true); const h = vrm.humanoid; const r = {};
+  for (const S of ['left', 'right']) { r[S] = { wristInside: !!pushOut(h.getNormalizedBoneNode(S + 'Hand').getWorldPosition(new THREE.Vector3()), false), elbowInside: !!pushOut(h.getNormalizedBoneNode(S + 'LowerArm').getWorldPosition(new THREE.Vector3()), false) }; }
+  return r; };
+
+window.__touchTest = () => ({ part: touchPart, hand: touchHand, w: +touchW.toFixed(2), gap_cm: +(touchGap * 100).toFixed(1) });
 
 // ---------- per-frame ----------
 const clock = new THREE.Clock();
@@ -211,7 +443,7 @@ function tick() {
     const live = performance.now() - lastData < 1500; // controller is sending
     if (live) sampleBuffer();
     const id = idle(t, dt);
-    const s = 1 - Math.exp(-dt * 30); // light extra smoothing (main smoothing is the buffer + filter)
+    const s = 1 - Math.exp(-dt * 25); // light easing (the filter + buffer already smooth); fast enough for waving
 
     // bones: controller target if present, otherwise idle
     const h = vrm.humanoid;
@@ -231,6 +463,10 @@ function tick() {
       }
       node.quaternion.slerp(q, live ? s : 1 - Math.exp(-dt * 8));
     }
+    let touchSaved = [];
+    if (live) touchSaved = applyTouch(dt); else touchW = 0;
+    // order matters: saved values are restored in reverse so the original tracked pose comes back
+    touchSaved = touchSaved.concat(guardArms(touchW > 0.3 ? touchHand : null));
     const hips = h.getNormalizedBoneNode('hips');
     const tgt = live ? target.hips : [0, 0, 0];
     hips.position.x += (hipsRest.x + (tgt[0] || 0) - hips.position.x) * s;
@@ -242,7 +478,7 @@ function tick() {
     for (const n of EXPRS) {
       let v = 0;
       if (live && target.expr[n] != null) v = target.expr[n];
-      else if (n === 'blink') v = id.expr.blink; // auto-blink unless the face tracker sends blinks
+      if (n === 'blink') v = Math.max(v, id.expr.blink); // auto-blink always runs; tracked blinks are full closes only
       if (keyTest.expr[n]) v = 1;
       const c = cur.expr[n] || 0;
       cur.expr[n] = c + (v - c) * (live ? 1 - Math.exp(-dt * 25) : 1 - Math.exp(-dt * 14));
@@ -256,10 +492,12 @@ function tick() {
     if (vrm.lookAt) { vrm.lookAt.yaw = cur.look[0]; vrm.lookAt.pitch = cur.look[1]; }
 
     vrm.update(dt);
+    for (const [nd, q0] of touchSaved.reverse()) nd.quaternion.copy(q0); // tracked pose stays clean for the next frame
     // keep the lowest foot on the floor: bending knees lowers the body instead of sinking the feet
     const err = footRestY - footY();
     hipsDropY = Math.max(-0.45, Math.min(0.05, hipsDropY + err * 0.5));
   }
+  placeProp(dt);
   renderer.render(scene, camera);
 }
 tick();
@@ -269,4 +507,4 @@ $('full').onclick = () => {
   const el = document.documentElement;
   (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el);
 };
-$('join-url').textContent = location.href.replace(/stage\.html.*$/, 'controller.html');
+if ($('join-url')) $('join-url').textContent = location.href.replace(/stage\.html.*$/, 'controller.html');
