@@ -1,10 +1,10 @@
 // Controller (phone / iPad / laptop): camera tracking -> motion data -> Stage.
 import { FilesetResolver, FaceLandmarker, PoseLandmarker, HandLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
 import * as THREE from 'three';
-import { joinStage } from './link.js?v=16';
-import { solveFace, solveBody, VoiceMouth, PointFilter, findTouch, headFromFace } from './solver.js?v=16';
-import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=16';
-import { ART } from './art.js?v=16';
+import { joinStage } from './link.js?v=17';
+import { solveFace, solveBody, VoiceMouth, PointFilter, findTouch, headFromFace, HandSlots } from './solver.js?v=17';
+import { TOPICS, HOLDABLE, LANGS, loadWords, label } from './items.js?v=17';
+import { ART } from './art.js?v=17';
 
 const $ = (id) => document.getElementById(id);
 const video = $('cam'), overlay = $('overlay'), ctx2d = overlay.getContext('2d');
@@ -15,7 +15,7 @@ let lastSend = 0, frameN = 0, lastHands = [];
 // smoothing filters (One Euro) for the tracked points
 // stronger smoothing on the body (low cut-off when still, opens up for fast moves)
 const fWorld = new PointFilter(1.0, 6.0), fImg = new PointFilter(1.2, 6.0), fHands = [new PointFilter(1.2, 6.0), new PointFilter(1.2, 6.0)]; // calm when still, lets a 2-3 Hz wave through
-const fHandsImg = [new PointFilter(1.2, 6), new PointFilter(1.2, 6)];
+const handSlots = new HandSlots(1.2, 6);
 let hold = null, shown = null; // which character hand holds the item; the word on screen
 let lastGestures = {}, lastFace = null;
 const fHead = new PointFilter(0.6, 0.4); // steadies the head nod/tilt
@@ -34,7 +34,7 @@ function setMode(m) {
   $('calib').classList.toggle('hide', m !== 'face');
   $('accwrap').classList.toggle('hide', m !== 'body');
   $('items').classList.toggle('hide', m !== 'body');
-  fWorld.reset(); fImg.reset(); fHands.forEach((f) => f.reset()); fHandsImg.forEach((f) => f.reset());
+  fWorld.reset(); fImg.reset(); fHands.forEach((f) => f.reset()); handSlots.reset();
   send({ t: 'mode', mode: m });
   // the camera and microphone stay on: switching mode only changes what is tracked
 }
@@ -161,9 +161,7 @@ function loop() {
     const r = pose.detectForVideo(video, now);
     const ts = now / 1000;
     const hr = hand.detectForVideo(video, now);
-    let hs = (hr.landmarks || []).map((img, i) => ({ image: img, world: hr.worldLandmarks[i] }));
-    hs.sort((a, b) => a.image[0].x - b.image[0].x); // keep each filter on the same hand
-    lastHands = hs.map((h, i) => ({ image: fHandsImg[i].run(h.image, ts), world: fHands[i].run(h.world, ts) }));
+    lastHands = handSlots.run((hr.landmarks || []).map((img, i) => ({ image: img, world: hr.worldLandmarks[i] })), ts);
     // face expressions too (every other frame is plenty when standing back)
     let faceFresh = false;
     if (frameN % 2 === 0) {
@@ -213,7 +211,7 @@ function recordFrame(now, pr, hr, faceData) {
 }
 function stopRecording() {
   if (!rec) return;
-  const data = { app: 'teach-with-me', version: 16, mode, mirror, w: video.videoWidth, h: video.videoHeight, ua: navigator.userAgent, frames: rec.frames };
+  const data = { app: 'teach-with-me', version: 17, mode, mirror, w: video.videoWidth, h: video.videoHeight, ua: navigator.userAgent, frames: rec.frames };
   rec = null;
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const name = 'tracking-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json';

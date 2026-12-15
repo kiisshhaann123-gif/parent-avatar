@@ -27,8 +27,9 @@ export function solveFace(blendshapes, matrix, mirror, baseline) {
   const e = {};
   // blinks: only a FULLY closed eye counts (half-closed readings, e.g. from glasses, are ignored);
   // the stage also blinks by itself every 3-4 s
-  e.blinkLeft = cL('eyeBlink') > 0.6 ? 1 : 0;
-  e.blinkRight = cR('eyeBlink') > 0.6 ? 1 : 0;
+  // both eyes must close together (one-eye readings were mostly glasses/angle errors, giving fake winks)
+  const both = cL('eyeBlink') > 0.6 && cR('eyeBlink') > 0.6 ? 1 : 0;
+  e.blinkLeft = both; e.blinkRight = both;
   const jaw = g('jawOpen');
   const pucker = g('mouthPucker'), funnel = g('mouthFunnel');
   const stretch = (g('mouthStretchLeft') + g('mouthStretchRight')) / 2;
@@ -93,6 +94,36 @@ export class PointFilter {
     });
   }
   reset() { this.fs = []; }
+}
+
+// ---------- hands: keep each tracked hand on its own smoothing filter ----------
+// (Sorting hands left-to-right mixed them up whenever one hand appeared or vanished: the filter then
+// dragged one hand's points toward the other, which looked like fists and spinning hands.)
+export class HandSlots {
+  constructor(minCutoff = 1.2, beta = 6) { this.m = minCutoff; this.b = beta; this.slots = [null, null]; }
+  run(hands, ts) {
+    const out = [], used = [false, false];
+    for (const h of hands) {
+      const w = h.image[0];
+      let best = -1, bd = 0.15;
+      this.slots.forEach((sl, i) => { if (sl && !used[i]) { const d = Math.hypot(sl.x - w.x, sl.y - w.y); if (d < bd) { bd = d; best = i; } } });
+      if (best < 0) { // a new hand: take an empty slot, else the one not used this frame (and start it fresh)
+        best = [0, 1].find((i) => !used[i] && !this.slots[i]);
+        if (best === undefined) best = [0, 1].find((i) => !used[i]);
+        if (best === undefined) continue;
+        this.slots[best] = null;
+      }
+      used[best] = true;
+      if (!this.slots[best]) this.slots[best] = { fi: new PointFilter(this.m, this.b), fw: new PointFilter(this.m, this.b) };
+      const sl = this.slots[best];
+      sl.x = w.x; sl.y = w.y; sl.seen = ts;
+      out.push({ image: sl.fi.run(h.image, ts), world: sl.fw.run(h.world, ts) });
+    }
+    // forget a hand that has been gone for a moment, so it starts fresh when it comes back
+    this.slots.forEach((sl, i) => { if (sl && !used[i] && ts - sl.seen > 0.3) this.slots[i] = null; });
+    return out;
+  }
+  reset() { this.slots = [null, null]; }
 }
 
 // ---------- FULL-BODY MODE ----------
@@ -182,8 +213,9 @@ export function solveBody(pose, hands, mirror, hold = null) {
   const up = hipsSeen ? shMid.clone().sub(hipMid) : V(0, 1, 0);
 
   // pelvis and torso: sideways lean and a little bend, never turned
-  const Hp = hipsSeen ? noYaw(quatFromFrame(hipL.clone().sub(hipR), V(0, 1, 0)), 0.2, 0) : Q();
-  const Tw = noYaw(quatFromFrame(shL.clone().sub(shR), up), 0.4, 0.3);
+  // lean: gentle. A close camera makes the shoulder line look tilted, so without hips in view it is halved.
+  const Hp = hipsSeen ? noYaw(quatFromFrame(hipL.clone().sub(hipR), V(0, 1, 0)), 0.1, 0) : Q();
+  const Tw = noYaw(quatFromFrame(shL.clone().sub(shR), up), hipsSeen ? 0.18 : 0.09, 0.2);
   const Tl = Hp.clone().invert().multiply(Tw);
   const Th = half(Tl);
   b.hips = arr(Hp); b.spine = arr(Th); b.chest = arr(Th); b.upperChest = arr(Q());
@@ -240,9 +272,14 @@ export function solveBody(pose, hands, mirror, hold = null) {
       const sum = (nm) => curls[nm][0] + curls[nm][1] + curls[nm][2];
       g = 'open';
       if (sum('Index') < 0.9 && sum('Middle') > 1.8 && sum('Ring') > 1.8) g = 'point';
-      else if (sum('Index') > 1.8 && sum('Middle') > 1.8 && sum('Ring') > 1.8 && sum('Little') > 1.5) g = 'fist';
       if (hold === S) g = 'hold';
-      const src = HAND_POSES[g] || curls;
+      // follow the real finger bend, a little softer (no snapping to a fist), and let the thumb fold
+      // with the fingers so a half-closed hand doesn't look like a thumbs-up
+      const soft = {};
+      const avg = (sum('Index') + sum('Middle') + sum('Ring') + sum('Little')) / 12;
+      for (const nm of Object.keys(curls)) soft[nm] = curls[nm].map((a) => a * 0.8);
+      soft.Thumb = curls.Thumb.map((a) => Math.max(a, avg * 0.5));
+      const src = HAND_POSES[g] || soft;
       for (const name of Object.keys(FINGERS)) {
         const segs = name === 'Thumb' ? SEG.Thumb : SEG.other;
         for (let k = 0; k < 3; k++) {

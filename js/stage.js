@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { openStage } from './link.js?v=16';
-import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=16';
-import { ART, sticker } from './art.js?v=16';
+import { openStage } from './link.js?v=17';
+import { HOLDABLE, loadWords, label, audioUrl } from './items.js?v=17';
+import { ART, sticker } from './art.js?v=17';
 loadWords();
 
 const $ = (id) => document.getElementById(id);

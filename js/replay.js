@@ -1,6 +1,6 @@
 // Replay a recorded tracking file (📼) through exactly the same pipeline as the controller,
 // so the tuning can be checked on real movements. Open: replay.html?file=test/tracking-....json
-import { solveFace, solveBody, PointFilter, findTouch, headFromFace } from './solver.js?v=16';
+import { solveFace, solveBody, PointFilter, findTouch, headFromFace, HandSlots } from './solver.js?v=17';
 
 const $ = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
@@ -10,7 +10,7 @@ const sk = $('skel'), g = sk.getContext('2d');
 
 // same settings as the controller
 const fWorld = new PointFilter(1.0, 6.0), fImg = new PointFilter(1.2, 6.0);
-const fHands = [new PointFilter(1.2, 6.0), new PointFilter(1.2, 6.0)], fHandsImg = [new PointFilter(1.2, 6), new PointFilter(1.2, 6)];
+const handSlots = new HandSlots(1.2, 6);
 const fHead = new PointFilter(0.6, 0.4);
 const touchState = {};
 const P3 = (a) => ({ x: a[0], y: a[1], z: a[2], visibility: a[3] });
@@ -34,8 +34,7 @@ async function main() {
     else if ('face' in f) lastFace = null;
     if (f.hands) {
       const hs = f.hands.map((h) => ({ image: h.img.map((p) => ({ x: p[0], y: p[1] })), world: h.world.map((p) => ({ x: p[0], y: p[1], z: p[2] })) }));
-      hs.sort((a, b) => a.image[0].x - b.image[0].x);
-      lastHands = hs.map((h, k) => ({ image: fHandsImg[k].run(h.image, ts), world: fHands[k].run(h.world, ts) }));
+      lastHands = handSlots.run(hs, ts);
     }
     let info = `t ${(f.t / 1000).toFixed(1)} s`;
     if (f.img) {
