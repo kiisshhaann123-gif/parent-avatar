@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Teach with me · Dai</title>
+<title>Teach with me</title>
 <link rel="stylesheet" href="css/style.css?v=27">
-<link rel="stylesheet" href="css/lesson.css?v=27">
+<link rel="stylesheet" href="css/lesson.css?v=38">
 <link rel="stylesheet" href="css/solo.css?v=27">
 <script type="importmap">
 { "imports": {
@@ -16,10 +16,24 @@
 } }
 </script>
 </head>
-<body class="stage solo" data-solo="1" data-avatar="assets/dai_v2.vrm?v=37" data-name="Dai">
+<body class="stage solo" data-solo="1">
+<script>
+// which character: ?char=lion in the address (or the last one picked), Dai otherwise
+(function () {
+  const CHARS = { dai: { avatar: 'assets/dai_v2.vrm?v=37', name: 'Dai', title: 'Dai' }, lion: { avatar: 'assets/lion.vrm?v=37', name: 'Lion', title: 'the lion' } };
+  let id = new URLSearchParams(location.search).get('char');
+  try { if (!CHARS[id]) id = localStorage.getItem('tw_char'); localStorage.setItem('tw_char', CHARS[id] ? id : 'dai'); } catch (e) {}
+  if (!CHARS[id]) id = 'dai';
+  const c = CHARS[id];
+  Object.assign(document.body.dataset, { avatar: c.avatar, name: c.name, char: id });
+  window.__char = { id, ...c };
+  window.pickChar = (x) => { if (x !== id) location.search = '?char=' + x; };
+})();
+</script>
+
   <div class="sky"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i></div>
   <canvas id="view"></canvas>
-  <div id="loading" class="loading">Loading Dai…</div>
+  <div id="loading" class="loading">Loading character…</div>
   <div id="card" class="card hide"></div>
   <div id="sound" class="hide"></div>
 
@@ -32,7 +46,8 @@
 
   <div id="startwrap" class="startwrap">
     <h1>Teach with me</h1>
-    <p>This device tracks you and shows Dai. Mirror this screen to your TV (HDMI cable, AirPlay or Chromecast), then stand back.</p>
+        <div class="charpick"><button data-char="dai" onclick="pickChar('dai')">🧑 Dai</button><button data-char="lion" onclick="pickChar('lion')">🦁 Lion</button></div>
+    <p>This device tracks you and shows <span class="charname">Dai</span>. Mirror this screen to your TV (HDMI cable, AirPlay or Chromecast), then stand back.</p>
     <button id="start" class="btn pink big">▶ Start camera</button>
     <div id="loadmsg" class="loadmsg"></div>
   </div>
@@ -70,14 +85,19 @@
         <button id="putAway" class="btn pink">✋ Put away</button>
       </div>
     </section>
-    <div class="ver">Dai · version 37</div>
+    <div class="charpick"><button data-char="dai" onclick="pickChar('dai')">🧑 Dai</button><button data-char="lion" onclick="pickChar('lion')">🦁 Lion</button></div>
+    <div class="ver"><span class="charname">Dai</span> · version 38</div>
   </aside>
 
   <!-- not used on this page, kept so the shared controller code finds them -->
   <div class="hide"><div id="joinbox"></div><input id="code"><button id="connect"></button><div id="status"></div><div id="join"></div><button id="full"></button></div>
 
-  <script type="module" src="js/lesson-stage.js?v=37"></script>
-  <script type="module" src="js/lesson-controller.js?v=37"></script>
+  <script type="module" src="js/lesson-stage.js?v=38"></script>
+  <script type="module" src="js/lesson-controller.js?v=38"></script>
   <script type="module" src="js/solo.js?v=27"></script>
+<script>
+  document.querySelectorAll('.charname').forEach((e) => (e.textContent = window.__char.title));
+  document.querySelectorAll('.charpick button').forEach((b) => b.classList.toggle('on', b.dataset.char === window.__char.id));
+</script>
 </body>
 </html>

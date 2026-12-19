@@ -8,3 +8,6 @@
 .voicebtn.on { background: #2bb673; color: #fff; animation: listen 1.6s ease-in-out infinite; }
 @keyframes listen { 50% { box-shadow: 0 0 0 8px #2bb67333; } }
 .heard { min-height: 1.3em; font-size: 14px; color: #7b68a6; }
+.charpick { display: flex; gap: 10px; justify-content: center; margin: 10px 0; }
+.charpick button { font: inherit; font-size: 18px; padding: 10px 20px; border-radius: 999px; border: 3px solid #ffd1df; background: #fff; color: #5b4a86; cursor: pointer; }
+.charpick button.on { background: #ff7aa8; border-color: #ff7aa8; color: #fff; }
