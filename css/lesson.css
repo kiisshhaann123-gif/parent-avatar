@@ -1,0 +1,10 @@
+/* lesson pages only */
+/* the word as a caption across the top (the picture itself is in Dai's hand or floating beside him) */
+.card.caption { transform: translateY(-50%); width: auto; min-width: min(26vw, 300px); max-width: 44vw; text-align: left;
+  padding: 14px 34px; border-radius: 36px; animation: capPop .45s cubic-bezier(.2, 1.6, .4, 1); }
+@keyframes capPop { from { transform: translateY(-50%) scale(.3); opacity: 0; } }
+.voice { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.voicebtn { background: #8fd3ff; }
+.voicebtn.on { background: #2bb673; color: #fff; animation: listen 1.6s ease-in-out infinite; }
+@keyframes listen { 50% { box-shadow: 0 0 0 8px #2bb67333; } }
+.heard { min-height: 1.3em; font-size: 14px; color: #7b68a6; }

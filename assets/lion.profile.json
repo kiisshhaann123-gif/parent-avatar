@@ -1,0 +1,73 @@
+{
+ "_about": "Lion's body sizes for the Parent Avatar stage (measured in lion_vrm.blend, metres, three.js axes: +X = his left, +Y up, +Z toward the camera).",
+ "face": {
+  "nose": [
+   0,
+   0.728,
+   0.058
+  ],
+  "mouth": [
+   0,
+   0.707,
+   0.05
+  ],
+  "leftEye": [
+   0.018,
+   0.752,
+   0.036
+  ],
+  "rightEye": [
+   -0.018,
+   0.752,
+   0.036
+  ],
+  "leftEar": [
+   0.04,
+   0.808,
+   0.01
+  ],
+  "rightEar": [
+   -0.04,
+   0.808,
+   0.01
+  ]
+ },
+ "head": {
+  "c": [
+   0,
+   0.748,
+   -0.003
+  ],
+  "r": [
+   0.095,
+   0.09,
+   0.068
+  ]
+ },
+ "chest": {
+  "c": [
+   0,
+   0.54,
+   -0.002
+  ],
+  "r": [
+   0.09,
+   0.11,
+   0.075
+  ]
+ },
+ "clapFront": 0.1,
+ "clapGap": 0.025,
+ "frameBody": {
+  "pos": [
+   0,
+   0.56,
+   2.05
+  ],
+  "look": [
+   0,
+   0.47,
+   0
+  ]
+ }
+}

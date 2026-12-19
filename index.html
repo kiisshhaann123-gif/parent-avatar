@@ -3,17 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>FUN LINGO · Teach with me</title>
-<link rel="stylesheet" href="css/style.css">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Teach with me · Dai</title>
+<link rel="stylesheet" href="css/style.css?v=27">
+<link rel="stylesheet" href="css/lesson.css?v=27">
+<link rel="stylesheet" href="css/solo.css?v=27">
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three/three.module.min.js",
+  "three/addons/": "./lib/three/addons/",
+  "@pixiv/three-vrm": "./lib/vrm/three-vrm.module.min.js"
+} }
+</script>
 </head>
-<body class="home">
+<body class="stage solo" data-solo="1" data-avatar="assets/dai_v2.vrm?v=37" data-name="Dai">
   <div class="sky"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i></div>
-  <main class="pick">
+  <canvas id="view"></canvas>
+  <div id="loading" class="loading">Loading Dai…</div>
+  <div id="card" class="card hide"></div>
+  <div id="sound" class="hide"></div>
+
+  <!-- small camera preview (tap to hide on the big screen) -->
+  <div id="camthumb" class="camthumb">
+    <video id="cam" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div id="track" class="track-pill"></div>
+
+  <div id="startwrap" class="startwrap">
     <h1>Teach with me</h1>
-    <p>You become the character. Your child watches on the big screen.</p>
-    <a class="big-btn tv" href="stage.html"><span>📺</span>This is the big screen<small>TV, monitor or projector</small></a>
-    <a class="big-btn solo" href="solo.html?v=8"><span>✨</span>All-in-one<small>One phone or iPad does everything — mirror it to the TV</small></a>
-    <a class="big-btn phone" href="controller.html"><span>📱</span>This is my controller<small>Phone, iPad or laptop with a camera</small></a>
-  </main>
+    <p>This device tracks you and shows Dai. Mirror this screen to your TV (HDMI cable, AirPlay or Chromecast), then stand back.</p>
+    <button id="start" class="btn pink big">▶ Start camera</button>
+    <div id="loadmsg" class="loadmsg"></div>
+  </div>
+
+  <button id="gear" class="gear" title="Pictures and settings">⚙︎</button>
+  <aside id="sheet" class="sheet hide">
+    <button id="close" class="close">✕</button>
+    <div class="modes">
+      <button class="mode" data-mode="face">😊 Face</button>
+      <button class="mode" data-mode="body">🧍 Full body</button>
+    </div>
+    <p id="hint" class="hint"></p>
+    <button id="calib" class="btn blue calib">🙂 Calibrate my face</button>
+    <label id="accwrap" class="toggle hide"><input id="accurate" type="checkbox" checked> Accurate body tracking</label>
+    <button id="recBtn" class="btn rec">📼 Record tracking (30 s)</button>
+      <label class="toggle"><input id="mirror" type="checkbox" checked> Mirror (character copies you like a mirror)</label>
+    <label class="toggle"><input id="showcam" type="checkbox" checked> Show my camera in the corner</label>
+
+    <section id="items" class="items hide">
+      <div class="langs">
+        <label>Teach <select id="learnLang"></select></label>
+        <label>Home <select id="homeLang"></select></label>
+        <label>Hand <select id="handSel"><option value="auto">Auto</option><option value="right">Right hand</option><option value="left">Left hand</option></select></label>
+      </div>
+      <div class="voice">
+        <button id="voiceBtn" class="btn voicebtn">🎤 Voice commands: off (tap to start)</button>
+        <label>Listen in <select id="listenLang"></select></label>
+        <label class="toggle"><input id="wake" type="checkbox"> Say the name first</label>
+        <div id="heard" class="heard"></div>
+      </div>
+      <div id="tabs" class="tabs"></div>
+      <div id="grid" class="grid"></div>
+      <div class="row">
+        <button id="sayAgain" class="btn blue">🔊 Say again</button>
+        <button id="putAway" class="btn pink">✋ Put away</button>
+      </div>
+    </section>
+    <div class="ver">Dai · version 37</div>
+  </aside>
+
+  <!-- not used on this page, kept so the shared controller code finds them -->
+  <div class="hide"><div id="joinbox"></div><input id="code"><button id="connect"></button><div id="status"></div><div id="join"></div><button id="full"></button></div>
+
+  <script type="module" src="js/lesson-stage.js?v=37"></script>
+  <script type="module" src="js/lesson-controller.js?v=37"></script>
+  <script type="module" src="js/solo.js?v=27"></script>
 </body>
 </html>
